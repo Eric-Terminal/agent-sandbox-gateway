@@ -38,18 +38,24 @@ const userContextKey contextKey = "web_current_user"
 
 // ConsoleServer 承载控制面 API 与嵌入式 Web 控制台服务。
 type ConsoleServer struct {
-	cfg       config.Config
-	repo      store.Repository
-	sbx       sandbox.Manager
-	vault     *crypto.Vault
-	netRouter netguard.Router
-	limiter   *ipRateLimiter
-	telemetry atomic.Pointer[telemetry.Collector]
+	cfg               config.Config
+	repo              store.Repository
+	sbx               sandbox.Manager
+	vault             *crypto.Vault
+	netRouter         netguard.Router
+	limiter           *ipRateLimiter
+	telemetry         atomic.Pointer[telemetry.Collector]
+	automationTrigger func(ctx context.Context, userID int64, automationID string) (*model.AutomationInvocation, error)
 }
 
 // SetTelemetry 注入运行态遥测采集器，供管理员总览与监控面板读取实时指标。
 func (s *ConsoleServer) SetTelemetry(col *telemetry.Collector) {
 	s.telemetry.Store(col)
+}
+
+// SetAutomationTrigger 注入定时任务立即触发回调，供控制面手动执行按钮复用数据面调度引擎。
+func (s *ConsoleServer) SetAutomationTrigger(fn func(ctx context.Context, userID int64, automationID string) (*model.AutomationInvocation, error)) {
+	s.automationTrigger = fn
 }
 
 // NewConsoleServer 组装控制面服务实例。
@@ -114,6 +120,13 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/agents", s.withCSRF(s.withActiveUser(s.handleCreateAgent)))
 	mux.HandleFunc("PUT /api/agents/{id}", s.withCSRF(s.withActiveUser(s.handleUpdateAgent)))
 	mux.HandleFunc("DELETE /api/agents/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteAgent)))
+
+	mux.HandleFunc("GET /api/automations", s.withActiveUser(s.handleListAutomations))
+	mux.HandleFunc("POST /api/automations", s.withCSRF(s.withActiveUser(s.handleCreateAutomation)))
+	mux.HandleFunc("PATCH /api/automations/{id}", s.withCSRF(s.withActiveUser(s.handleUpdateAutomation)))
+	mux.HandleFunc("DELETE /api/automations/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteAutomation)))
+	mux.HandleFunc("POST /api/automations/{id}/invoke", s.withCSRF(s.withActiveUser(s.handleInvokeAutomation)))
+	mux.HandleFunc("GET /api/automations/{id}/invocations", s.withActiveUser(s.handleListAutomationInvocations))
 
 	// 管理员用户、激活码与系统监控接口
 	mux.HandleFunc("GET /api/admin/overview", s.withAdmin(s.handleAdminOverview))

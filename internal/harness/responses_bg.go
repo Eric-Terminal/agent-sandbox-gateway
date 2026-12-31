@@ -255,7 +255,7 @@ func (s *Server) runResponsesBackgroundWorker(
 			continue
 		}
 
-		sandboxID, err := sbxSess.Ensure(ctx)
+		sandboxID, err := s.ensureSandboxForBuiltinCalls(ctx, sbxSess, builtinCalls)
 		if err != nil {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				saveTerminal("cancelled", "后台任务已取消", responseObject{Output: []responseItem{}})

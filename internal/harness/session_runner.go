@@ -269,6 +269,7 @@ func (s *Server) runAgentSessionTurn(
 	publicBaseURL string,
 ) {
 	sbxSess := newSandboxSessionWithSkills(s, auth.User, sess.SandboxID, skills)
+	sbxSess.bindAutomationContext(auth.Channel.ID, sess.AgentID)
 	trk := s.beginCallTrack(auth.User.ID, "agent_session", sess.Model, true, sbxSess)
 	defer trk.Finish(ctx)
 
@@ -450,7 +451,7 @@ func (s *Server) runAgentSessionTurn(
 			continue
 		}
 
-		sandboxID, err := sbxSess.Ensure(ctx)
+		sandboxID, err := s.ensureSandboxForBuiltinCalls(ctx, sbxSess, builtinCalls)
 		if err != nil {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				finishCancelled()

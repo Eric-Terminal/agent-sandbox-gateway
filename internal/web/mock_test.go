@@ -33,6 +33,8 @@ type mockRepo struct {
 	skills               map[string]*model.Skill
 	agents               map[string]*model.AgentProfile
 	sandboxes            map[string]*model.SandboxInfo
+	automations          map[string]*model.AgentAutomation
+	invocations          map[string][]*model.AutomationInvocation
 }
 
 type mockSession struct {
@@ -56,6 +58,8 @@ func newMockRepo() *mockRepo {
 		skills:       make(map[string]*model.Skill),
 		agents:       make(map[string]*model.AgentProfile),
 		sandboxes:    make(map[string]*model.SandboxInfo),
+		automations:  make(map[string]*model.AgentAutomation),
+		invocations:  make(map[string][]*model.AutomationInvocation),
 	}
 }
 

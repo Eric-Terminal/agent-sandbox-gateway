@@ -209,6 +209,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sbxSess := newSandboxSessionWithSkills(s, auth.User, rehydrated.PreferredSandboxID, agentCtx.Skills)
+	sbxSess.bindAutomationContext(auth.Channel.ID, agentProfileID(agentCtx.Agent))
 	ingestedMsgs, err := s.ingestMessagesAttachments(r.Context(), auth.User.ID, sbxSess, rehydrated.Messages, metaExt.FileIDs)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "attachment_ingest_failed", err.Error())
@@ -231,6 +232,8 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 type sandboxSession struct {
 	server        *Server
 	user          model.User
+	channelID     int64
+	agentID       string
 	preferredID   string
 	acquiredID    string
 	everBoundID   string
@@ -476,7 +479,7 @@ func (s *Server) serveChatCompletionsStream(
 			continue
 		}
 
-		sandboxID, err := sbxSess.Ensure(ctx)
+		sandboxID, err := s.ensureSandboxForBuiltinCalls(ctx, sbxSess, builtinCalls)
 		if err != nil {
 			emitStreamError("获取或启动沙箱失败: " + err.Error())
 			return
@@ -670,7 +673,7 @@ func (s *Server) serveChatCompletionsNonStream(
 			continue
 		}
 
-		sandboxID, err := sbxSess.Ensure(ctx)
+		sandboxID, err := s.ensureSandboxForBuiltinCalls(ctx, sbxSess, builtinCalls)
 		if err != nil {
 			fail(http.StatusTooManyRequests, "sandbox_error", "sandbox_acquire_failed", "获取或启动沙箱失败: "+err.Error())
 			return

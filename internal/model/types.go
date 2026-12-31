@@ -258,3 +258,69 @@ type AgentSessionEvent struct {
 	Payload   json.RawMessage `json:"payload"`
 	CreatedAt time.Time       `json:"created_at"`
 }
+
+type AutomationScheduleType string
+
+const (
+	AutomationPeriodic AutomationScheduleType = "periodic"
+	AutomationOneTime  AutomationScheduleType = "one_time"
+)
+
+type AutomationStatus string
+
+const (
+	AutomationActive    AutomationStatus = "active"
+	AutomationPaused    AutomationStatus = "paused"
+	AutomationCompleted AutomationStatus = "completed"
+)
+
+type AutomationTargetType string
+
+const (
+	AutomationTargetNewSession      AutomationTargetType = "new_session"
+	AutomationTargetExistingSession AutomationTargetType = "existing_session"
+)
+
+// AgentAutomation 表示兼容 OpenAI /v1/agents/automations 的定时或预约自启动 Agent 任务。
+type AgentAutomation struct {
+	ID              string                 `json:"id"`
+	UserID          int64                  `json:"user_id"`
+	ChannelID       int64                  `json:"channel_id"`
+	ChannelName     string                 `json:"channel_name,omitempty"`
+	AgentID         string                 `json:"agent_id,omitempty"`
+	AgentName       string                 `json:"agent_name,omitempty"`
+	Model           string                 `json:"model,omitempty"`
+	Name            string                 `json:"name"`
+	ScheduleType    AutomationScheduleType `json:"type"`
+	CronExpression  string                 `json:"expression,omitempty"`
+	Timezone        string                 `json:"timezone"`
+	RunAt           *time.Time             `json:"run_at,omitempty"`
+	TargetType      AutomationTargetType   `json:"target_type"`
+	TargetSessionID string                 `json:"target_session_id,omitempty"`
+	SandboxID       string                 `json:"sandbox_id,omitempty"`
+	Prompt          string                 `json:"prompt"`
+	Status          AutomationStatus       `json:"status"`
+	NextRunAt       *time.Time             `json:"next_run_at,omitempty"`
+	LastRunAt       *time.Time             `json:"last_run_at,omitempty"`
+	LastStatus      string                 `json:"last_status,omitempty"`
+	LastError       string                 `json:"last_error,omitempty"`
+	CreatedByTool   bool                   `json:"created_by_tool"`
+	CreatedAt       time.Time              `json:"created_at"`
+	UpdatedAt       time.Time              `json:"updated_at"`
+}
+
+// AutomationInvocation 记录定时任务单次自动或手动触发的执行历史、关联会话沙箱与结果摘要。
+type AutomationInvocation struct {
+	ID            string     `json:"id"`
+	AutomationID  string     `json:"automation_id"`
+	UserID        int64      `json:"user_id"`
+	TriggerSource string     `json:"trigger_source"` // scheduled | manual
+	SessionID     string     `json:"session_id,omitempty"`
+	TurnID        string     `json:"turn_id,omitempty"`
+	SandboxID     string     `json:"sandbox_id,omitempty"`
+	Status        string     `json:"status"` // running | completed | failed | skipped
+	OutputPreview string     `json:"output_preview,omitempty"`
+	ErrorText     string     `json:"error_text,omitempty"`
+	StartedAt     time.Time  `json:"started_at"`
+	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+}

@@ -43,6 +43,8 @@ type mockRepo struct {
 	agents        map[string]model.AgentProfile
 	sessions      map[string]model.AgentSession
 	sessionEvents map[string][]model.AgentSessionEvent
+	automations   map[string]model.AgentAutomation
+	invocations   map[string][]model.AutomationInvocation
 }
 
 func newMockRepo() *mockRepo {
@@ -58,6 +60,8 @@ func newMockRepo() *mockRepo {
 		agents:        make(map[string]model.AgentProfile),
 		sessions:      make(map[string]model.AgentSession),
 		sessionEvents: make(map[string][]model.AgentSessionEvent),
+		automations:   make(map[string]model.AgentAutomation),
+		invocations:   make(map[string][]model.AutomationInvocation),
 	}
 }
 
@@ -96,8 +100,15 @@ func (r *mockRepo) DeleteInviteCode(context.Context, int64) error {
 func (r *mockRepo) GetUserByUsername(context.Context, string) (*model.User, error) {
 	return nil, store.ErrNotFound
 }
-func (r *mockRepo) GetUserByID(context.Context, int64) (*model.User, error) {
-	return nil, store.ErrNotFound
+func (r *mockRepo) GetUserByID(_ context.Context, id int64) (*model.User, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	u, ok := r.users[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	cp := u
+	return &cp, nil
 }
 func (r *mockRepo) CountUsers(context.Context) (int, error) { return len(r.users), nil }
 func (r *mockRepo) ListUsers(context.Context) ([]model.User, error) {
@@ -120,11 +131,26 @@ func (r *mockRepo) CreateUpstreamChannel(context.Context, *model.UpstreamChannel
 }
 func (r *mockRepo) UpdateUpstreamChannel(context.Context, *model.UpstreamChannel) error { return nil }
 func (r *mockRepo) DeleteUpstreamChannel(context.Context, int64, int64) error           { return nil }
-func (r *mockRepo) GetUpstreamChannel(context.Context, int64, int64) (*model.UpstreamChannel, error) {
-	return nil, store.ErrNotFound
+func (r *mockRepo) GetUpstreamChannel(_ context.Context, userID, channelID int64) (*model.UpstreamChannel, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ch, ok := r.channels[channelID]
+	if !ok || ch.UserID != userID {
+		return nil, store.ErrNotFound
+	}
+	cp := ch
+	return &cp, nil
 }
-func (r *mockRepo) ListUpstreamChannels(context.Context, int64) ([]model.UpstreamChannel, error) {
-	return nil, nil
+func (r *mockRepo) ListUpstreamChannels(_ context.Context, userID int64) ([]model.UpstreamChannel, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []model.UpstreamChannel
+	for _, ch := range r.channels {
+		if ch.UserID == userID {
+			out = append(out, ch)
+		}
+	}
+	return out, nil
 }
 func (r *mockRepo) CreateGatewayKey(context.Context, *model.GatewayKey) (*model.GatewayKey, error) {
 	return nil, nil
@@ -476,6 +502,154 @@ func (r *mockRepo) ListAgentSessionEventsAfter(_ context.Context, sessionID stri
 			}
 		}
 	}
+	return out, nil
+}
+
+func (r *mockRepo) CreateAutomation(_ context.Context, auto *model.AgentAutomation) (*model.AgentAutomation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.automations[auto.ID]; ok {
+		return nil, store.ErrAlreadyExists
+	}
+	now := time.Now().UTC()
+	cp := *auto
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = now
+	}
+	cp.UpdatedAt = now
+	if ch, ok := r.channels[cp.ChannelID]; ok {
+		cp.ChannelName = ch.Name
+	}
+	if cp.AgentID != "" {
+		if ag, ok := r.agents[cp.AgentID]; ok {
+			cp.AgentName = ag.Name
+		}
+	}
+	r.automations[cp.ID] = cp
+	return &cp, nil
+}
+
+func (r *mockRepo) UpdateAutomation(_ context.Context, auto *model.AgentAutomation) (*model.AgentAutomation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ex, ok := r.automations[auto.ID]
+	if !ok || ex.UserID != auto.UserID {
+		return nil, store.ErrNotFound
+	}
+	cp := *auto
+	cp.CreatedAt = ex.CreatedAt
+	cp.CreatedByTool = ex.CreatedByTool
+	cp.UpdatedAt = time.Now().UTC()
+	if ch, ok := r.channels[cp.ChannelID]; ok {
+		cp.ChannelName = ch.Name
+	}
+	if cp.AgentID != "" {
+		if ag, ok := r.agents[cp.AgentID]; ok {
+			cp.AgentName = ag.Name
+		}
+	}
+	r.automations[cp.ID] = cp
+	return &cp, nil
+}
+
+func (r *mockRepo) GetAutomation(_ context.Context, userID int64, automationID string) (*model.AgentAutomation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ex, ok := r.automations[automationID]
+	if !ok || ex.UserID != userID {
+		return nil, store.ErrNotFound
+	}
+	cp := ex
+	return &cp, nil
+}
+
+func (r *mockRepo) ListAutomations(_ context.Context, userID int64) ([]model.AgentAutomation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]model.AgentAutomation, 0)
+	for _, ex := range r.automations {
+		if ex.UserID == userID {
+			out = append(out, ex)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (r *mockRepo) DeleteAutomation(_ context.Context, userID int64, automationID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ex, ok := r.automations[automationID]
+	if !ok || ex.UserID != userID {
+		return store.ErrNotFound
+	}
+	delete(r.automations, automationID)
+	delete(r.invocations, automationID)
+	return nil
+}
+
+func (r *mockRepo) ListDueAutomations(_ context.Context, now time.Time, limit int) ([]model.AgentAutomation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]model.AgentAutomation, 0)
+	for id, ex := range r.automations {
+		u, uOK := r.users[ex.UserID]
+		if !uOK || u.Status != model.StatusActive {
+			if ex.Status == model.AutomationActive {
+				ex.Status = model.AutomationPaused
+				ex.NextRunAt = nil
+				r.automations[id] = ex
+			}
+			continue
+		}
+		if ex.Status == model.AutomationActive && ex.NextRunAt != nil && !ex.NextRunAt.After(now) {
+			out = append(out, ex)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].NextRunAt.Before(*out[j].NextRunAt) })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (r *mockRepo) CreateAutomationInvocation(_ context.Context, inv *model.AutomationInvocation) (*model.AutomationInvocation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := *inv
+	if cp.StartedAt.IsZero() {
+		cp.StartedAt = time.Now().UTC()
+	}
+	r.invocations[inv.AutomationID] = append([]model.AutomationInvocation{cp}, r.invocations[inv.AutomationID]...)
+	return &cp, nil
+}
+
+func (r *mockRepo) UpdateAutomationInvocation(_ context.Context, inv *model.AutomationInvocation) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	list := r.invocations[inv.AutomationID]
+	for i := range list {
+		if list[i].ID == inv.ID && list[i].UserID == inv.UserID {
+			list[i] = *inv
+			r.invocations[inv.AutomationID] = list
+			return nil
+		}
+	}
+	return store.ErrNotFound
+}
+
+func (r *mockRepo) ListAutomationInvocations(_ context.Context, userID int64, automationID string, limit int) ([]model.AutomationInvocation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ex, ok := r.automations[automationID]
+	if !ok || ex.UserID != userID {
+		return nil, store.ErrNotFound
+	}
+	list := r.invocations[automationID]
+	if limit > 0 && len(list) > limit {
+		list = list[:limit]
+	}
+	out := append([]model.AutomationInvocation(nil), list...)
 	return out, nil
 }
 

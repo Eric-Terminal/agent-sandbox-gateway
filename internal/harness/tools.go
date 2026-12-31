@@ -21,6 +21,7 @@ const (
 	ToolSandboxReadFile   = "sandbox_read_file"
 	ToolSandboxWriteFile  = "sandbox_write_file"
 	ToolSandboxExportFile = "sandbox_export_file"
+	ToolSandboxAutomation = "sandbox_automation"
 )
 
 const (
@@ -29,8 +30,9 @@ const (
 )
 
 const sandboxSystemPrompt = `[沙箱运行环境]
-你拥有一个持久化的独立 Linux 工作区 (/workspace) 及 6 个内置工具（sandbox_bash、sandbox_python、sandbox_apply_patch、sandbox_read_file、sandbox_write_file、sandbox_export_file）。
-仅在确实需要运行命令、执行有状态 Python 分析、读写代码、修改文件或导出交付产物时调用这些工具；普通问答与闲聊无需调用。
+你拥有一个持久化的独立 Linux 工作区 (/workspace) 及 7 个内置工具（sandbox_bash、sandbox_python、sandbox_apply_patch、sandbox_read_file、sandbox_write_file、sandbox_export_file、sandbox_automation）。
+仅在确实需要运行命令、执行有状态 Python 分析、读写代码、修改文件或导出交付产物时调用沙箱工具；普通问答与闲聊无需调用。
+当用户要求定时、周期或在未来某个时间自动执行任务，或查看、暂停、恢复、删除已有定时任务时，请调用 sandbox_automation。
 若需向用户提供工作区中生成的图表、报告或文件，可使用 sandbox_python 返回的 exported_files 链接或调用 sandbox_export_file 获取下载链接，再用 Markdown 链接或图片语法展示。`
 
 var builtinToolSet = map[string]struct{}{
@@ -40,15 +42,16 @@ var builtinToolSet = map[string]struct{}{
 	ToolSandboxReadFile:   {},
 	ToolSandboxWriteFile:  {},
 	ToolSandboxExportFile: {},
+	ToolSandboxAutomation: {},
 }
 
-// IsBuiltinTool 判断工具名是否属于网关内置的 6 个沙箱工具。
+// IsBuiltinTool 判断工具名是否属于网关内置的 7 个沙箱与自调度工具。
 func IsBuiltinTool(name string) bool {
 	_, ok := builtinToolSet[name]
 	return ok
 }
 
-// BuiltinToolDefinitions 返回 6 个标准 OpenAI Function Calling 格式的内置沙箱工具定义。
+// BuiltinToolDefinitions 返回 7 个标准 OpenAI Function Calling 格式的内置工具定义。
 func BuiltinToolDefinitions() []model.ToolDefinition {
 	return []model.ToolDefinition{
 		{
@@ -142,13 +145,36 @@ func BuiltinToolDefinitions() []model.ToolDefinition {
 				}
 			}`),
 		},
+		{
+			Type: "function",
+			Function: json.RawMessage(`{
+				"name": "sandbox_automation",
+				"description": "创建、查看、暂停、恢复或删除后台定时/预约自启动 Agent 任务，用于在指定时间或 Cron 周期无人值守自动执行任务。",
+				"parameters": {
+					"type": "object",
+					"properties": {
+						"action": {"type": "string", "enum": ["create", "list", "pause", "resume", "delete"], "description": "操作类型"},
+						"automation_id": {"type": "string", "description": "定时任务 ID（pause、resume、delete 时必填）"},
+						"name": {"type": "string", "description": "任务名称（create 时可选，未填时自动截取 prompt 摘要）"},
+						"schedule_type": {"type": "string", "enum": ["periodic", "one_time"], "description": "计划类型（create 时必填）"},
+						"cron_expression": {"type": "string", "description": "标准 5 段 Cron 表达式（如 0 9 * * *），periodic 时必填，最短触发间隔 5 分钟"},
+						"timezone": {"type": "string", "description": "IANA 时区，默认 Asia/Shanghai"},
+						"run_at": {"type": "string", "description": "单次预约执行的 RFC3339 时间戳（如 2027-01-01T09:00:00+08:00），one_time 时必填"},
+						"prompt": {"type": "string", "description": "到点后交由 AI 自动执行的完整任务描述（create 时必填）"},
+						"target_type": {"type": "string", "enum": ["new_session", "existing_session"], "description": "每次执行时新建会话或续接固定会话，默认 new_session"},
+						"reuse_current_sandbox": {"type": "boolean", "description": "若当前对话已绑定沙箱，是否让定时任务复用同一 /workspace 工作区，默认 true"}
+					},
+					"required": ["action"]
+				}
+			}`),
+		},
 	}
 }
 
-// MergeToolDefinitions 无损合并客户端外部工具与网关内置的 6 个沙箱工具并按工具名去重。
+// MergeToolDefinitions 无损合并客户端外部工具与网关内置的 7 个工具并按工具名去重。
 func MergeToolDefinitions(clientTools []model.ToolDefinition) []model.ToolDefinition {
-	seen := make(map[string]struct{}, len(clientTools)+6)
-	merged := make([]model.ToolDefinition, 0, len(clientTools)+6)
+	seen := make(map[string]struct{}, len(clientTools)+7)
+	merged := make([]model.ToolDefinition, 0, len(clientTools)+7)
 
 	for _, t := range clientTools {
 		// 跳过客户端声明的 OpenAI 风格内置 shell / code_interpreter 伪工具（其配置已由网关提取消费，避免原样发给不支持该类型的上游模型）

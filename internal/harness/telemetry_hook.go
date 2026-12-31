@@ -45,7 +45,34 @@ func (ss *sandboxSession) ToolStats() (steps int, lastTool string) {
 	return ss.tools.steps, ss.tools.lastTool
 }
 
-// execBuiltinToolTracked 执行内置沙箱工具并同步累计脱敏的工具步数与工具名统计。
+// bindAutomationContext 记录当前会话所属的上游渠道与 Agent 角色，供内置 sandbox_automation 工具默认继承。
+func (ss *sandboxSession) bindAutomationContext(channelID int64, agentID string) {
+	if ss == nil {
+		return
+	}
+	ss.channelID = channelID
+	ss.agentID = strings.TrimSpace(agentID)
+}
+
+func agentProfileID(ag *model.AgentProfile) string {
+	if ag == nil {
+		return ""
+	}
+	return ag.ID
+}
+
+// ensureSandboxForBuiltinCalls 仅在本步包含需要隔离容器的沙箱工具时才懒加载容器；
+// 若本步全部为 sandbox_automation 调用，则直接复用已有绑定沙箱（若无则免开容器）。
+func (s *Server) ensureSandboxForBuiltinCalls(ctx context.Context, sbxSess *sandboxSession, calls []model.ToolCall) (string, error) {
+	for _, tc := range calls {
+		if tc.Function.Name != ToolSandboxAutomation {
+			return sbxSess.Ensure(ctx)
+		}
+	}
+	return sbxSess.BoundSandboxID(), nil
+}
+
+// execBuiltinToolTracked 执行内置沙箱或自调度工具并同步累计脱敏的工具步数与工具名统计。
 func (s *Server) execBuiltinToolTracked(
 	ctx context.Context,
 	sbxSess *sandboxSession,
@@ -56,6 +83,9 @@ func (s *Server) execBuiltinToolTracked(
 ) (string, string) {
 	if sbxSess != nil {
 		sbxSess.RecordToolUse(tc.Function.Name)
+	}
+	if tc.Function.Name == ToolSandboxAutomation {
+		return s.executeAutomationTool(ctx, sbxSess, sandboxID, tc)
 	}
 	return s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, sandboxEnv, tc)
 }

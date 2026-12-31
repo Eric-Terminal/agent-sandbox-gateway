@@ -17,6 +17,7 @@ import (
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/config"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/crypto"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/harness"
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/netguard"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/sandbox"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
@@ -127,10 +128,14 @@ func main() {
 	mux := http.NewServeMux()
 	harnessSrv := harness.NewServer(cfg, repo, sbxMgr, vault, netRouter)
 	harnessSrv.SetTelemetry(telemetryCollector)
+	harnessSrv.StartAutomationScheduler(appCtx)
 	harnessSrv.RegisterRoutes(mux)
 
 	consoleSrv := web.NewConsoleServer(cfg, repo, sbxMgr, vault, netRouter)
 	consoleSrv.SetTelemetry(telemetryCollector)
+	consoleSrv.SetAutomationTrigger(func(ctx context.Context, userID int64, automationID string) (*model.AutomationInvocation, error) {
+		return harnessSrv.TriggerAutomation(ctx, userID, automationID, "manual")
+	})
 	consoleSrv.RegisterRoutes(mux)
 
 	httpSrv := &http.Server{

@@ -93,6 +93,18 @@ type Repository interface {
 	AppendAgentSessionEvent(ctx context.Context, sessionID, turnID, eventType string, payload []byte) (*model.AgentSessionEvent, error)
 	ListAgentSessionEventsAfter(ctx context.Context, sessionID string, afterSeq int64, limit int) ([]model.AgentSessionEvent, error)
 
+	// 定时与预约自启动任务管理 (/v1/agents/automations)
+	CreateAutomation(ctx context.Context, auto *model.AgentAutomation) (*model.AgentAutomation, error)
+	UpdateAutomation(ctx context.Context, auto *model.AgentAutomation) (*model.AgentAutomation, error)
+	GetAutomation(ctx context.Context, userID int64, automationID string) (*model.AgentAutomation, error)
+	ListAutomations(ctx context.Context, userID int64) ([]model.AgentAutomation, error)
+	DeleteAutomation(ctx context.Context, userID int64, automationID string) error
+	// ListDueAutomations 返回所有已到触发时刻（status='active' 且 next_run_at <= now）的有效激活用户任务（若所属用户已被禁用则自动置为 paused）。
+	ListDueAutomations(ctx context.Context, now time.Time, limit int) ([]model.AgentAutomation, error)
+	CreateAutomationInvocation(ctx context.Context, inv *model.AutomationInvocation) (*model.AutomationInvocation, error)
+	UpdateAutomationInvocation(ctx context.Context, inv *model.AutomationInvocation) error
+	ListAutomationInvocations(ctx context.Context, userID int64, automationID string, limit int) ([]model.AutomationInvocation, error)
+
 	// 沙箱账本持久化
 	UpsertSandbox(ctx context.Context, info *model.SandboxInfo) error
 	GetSandbox(ctx context.Context, sandboxID string) (*model.SandboxInfo, error)

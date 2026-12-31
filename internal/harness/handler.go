@@ -25,11 +25,13 @@ type Server struct {
 	vault     *crypto.Vault
 	netRouter netguard.Router
 
-	bgMu      sync.Mutex
-	bgCancels map[string]context.CancelFunc
-	bgWg      sync.WaitGroup
-	sessions  *sessionHub
-	telemetry atomic.Pointer[telemetry.Collector]
+	bgMu         sync.Mutex
+	bgCancels    map[string]context.CancelFunc
+	bgWg         sync.WaitGroup
+	autoMu       sync.Mutex
+	runningAutos map[string]bool
+	sessions     *sessionHub
+	telemetry    atomic.Pointer[telemetry.Collector]
 }
 
 // NewServer 构造数据面协议引擎并对缺失的 Harness 阈值配置应用安全默认值。
@@ -61,13 +63,14 @@ func NewServer(
 	cfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/")
 
 	return &Server{
-		cfg:       cfg,
-		repo:      repo,
-		sbx:       sbx,
-		vault:     vault,
-		netRouter: netRouter,
-		bgCancels: make(map[string]context.CancelFunc),
-		sessions:  newSessionHub(),
+		cfg:          cfg,
+		repo:         repo,
+		sbx:          sbx,
+		vault:        vault,
+		netRouter:    netRouter,
+		bgCancels:    make(map[string]context.CancelFunc),
+		runningAutos: make(map[string]bool),
+		sessions:     newSessionHub(),
 	}
 }
 
@@ -158,6 +161,19 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/agents/sessions/{id}/events", withCORS(s.handleAgentSessionEventsPost))
 	mux.HandleFunc("GET /v1/agents/sessions/{id}/events", withCORS(s.handleAgentSessionEventsGet))
 	mux.HandleFunc("OPTIONS /v1/agents/sessions/{id}/events", withCORS(nil))
+
+	// OpenAI Agents Automations 定时与预约自启动任务 API
+	mux.HandleFunc("GET /v1/agents/automations", withCORS(s.handleAgentAutomationsList))
+	mux.HandleFunc("POST /v1/agents/automations", withCORS(s.handleAgentAutomationsCreate))
+	mux.HandleFunc("OPTIONS /v1/agents/automations", withCORS(nil))
+	mux.HandleFunc("GET /v1/agents/automations/{id}", withCORS(s.handleAgentAutomationsGet))
+	mux.HandleFunc("PATCH /v1/agents/automations/{id}", withCORS(s.handleAgentAutomationsUpdate))
+	mux.HandleFunc("PUT /v1/agents/automations/{id}", withCORS(s.handleAgentAutomationsUpdate))
+	mux.HandleFunc("DELETE /v1/agents/automations/{id}", withCORS(s.handleAgentAutomationsDelete))
+	mux.HandleFunc("OPTIONS /v1/agents/automations/{id}", withCORS(nil))
+	mux.HandleFunc("POST /v1/agents/automations/{id}/invocations", withCORS(s.handleAgentAutomationInvocationsCreate))
+	mux.HandleFunc("GET /v1/agents/automations/{id}/invocations", withCORS(s.handleAgentAutomationInvocationsList))
+	mux.HandleFunc("OPTIONS /v1/agents/automations/{id}/invocations", withCORS(nil))
 
 	mux.HandleFunc("GET /artifacts/{token}/{path...}", withCORS(s.handleArtifactDownload))
 	mux.HandleFunc("OPTIONS /artifacts/{token}/{path...}", withCORS(nil))

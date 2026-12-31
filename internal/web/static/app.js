@@ -276,13 +276,14 @@
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tab);
     });
-    ["channels", "sandboxes", "agents", "overview", "admin"].forEach((name) => {
+    ["channels", "sandboxes", "agents", "automations", "overview", "admin"].forEach((name) => {
       $(`panel-${name}`).classList.toggle("hidden", name !== tab);
     });
     if (prev === "overview" && tab !== "overview") window.ASGOverviewPanel?.leave();
     if (tab === "channels") loadChannelsAndKeys();
     else if (tab === "sandboxes") { loadSandboxes(); window.ASGEnvPanel?.load(); }
     else if (tab === "agents") window.ASGFilesAgentsPanel?.load();
+    else if (tab === "automations") window.ASGAutomationsPanel?.load();
     else if (tab === "overview") window.ASGOverviewPanel?.load();
     else if (tab === "admin") window.ASGAdminPanel?.load();
   }
@@ -337,6 +338,7 @@
     state.sandboxPolicy = null;
     window.ASGEnvPanel?.reset();
     window.ASGFilesAgentsPanel?.reset();
+    window.ASGAutomationsPanel?.reset();
     window.ASGOverviewPanel?.reset();
     window.ASGAdminPanel?.reset();
     await enterAuthView();

@@ -16,12 +16,13 @@
 │                                                                                              │
 │  1. 控制面与嵌入式控制台 (/)                                                                 │
 │     • 首次空库引导创建管理员 + 邀请激活码核销注册（防公网恶意刷号）+ 单用户并发沙箱配额控制 │
+│     • 管理员全局监控与沙箱管控面板：宿主机内存/磁盘/隧道探针、全站沙箱强停清理与脱敏出站动态 │
 │     • BYOK 多上游渠道管理：上游 API Key 经 AES-256-GCM 加密存储，绝不落盘明文、绝不注入沙箱 │
 │                                                                                              │
 │  2. 多协议 Harness 与无状态轨迹水合引擎 (/v1/*, /artifacts/*)                                │
-│     • 内置 6 项工具 (bash / python常驻内核 / apply_patch / read_file / write_file / export)  │
+│     • 内置 7 项工具 (bash / python常驻内核 / apply_patch / read / write / export / 定时自调度)│
 │     • 双向文件通道：/v1/files、/v1/containers 及聊天消息内嵌文件附件自动落盘至 /workspace    │
-│     • 异步长任务会话 (/v1/agents/sessions & background:true)：断线游标续传、中途插话与取消   │
+│     • 异步长任务会话 (/v1/agents/sessions) 与定时自启动任务 (/v1/agents/automations & Cron)  │
 │     • Agent 角色蓝图 (/v1/agents) 与 SKILL.md 技能包 (/v1/skills) 渐进式披露挂载             │
 │     • 前缀锚点哈希 + 轨迹水合展开：无状态客户端次轮仅回传纯文本时自动找回沙箱并还原工具链    │
 │                                                                                              │
@@ -188,6 +189,7 @@ cp config.example.json config.json
 | `sandbox_read_file` | 按行号范围分页读取 `/workspace` 内文件并附带行号 |
 | `sandbox_write_file` | 在 `/workspace` 内创建或覆盖写入文本文件（自动创建父目录） |
 | `sandbox_export_file` | 为沙箱内生成的图片、报表或构建产物签发短效 HMAC-SHA256 签名下载链接 (`/artifacts/...`) |
+| `sandbox_automation` | 允许 AI 在对话中根据用户自然语言指令自动创建、查看、暂停、恢复或删除周期 Cron / 单次预约任务 |
 
 ---
 
@@ -204,3 +206,14 @@ cp config.example.json config.json
 - **后台异步会话与断线续传 (`/v1/agents/sessions` & `background: true`)**：
   - 支持 `POST /v1/responses` 传 `"background": true` 后台运行并通过 `GET /v1/responses/{id}` 轮询或 `POST /v1/responses/{id}/cancel` 取消；
   - 支持 `POST /v1/agents/sessions` 创建持久化会话，通过 `POST /v1/agents/sessions/{id}/events` 发送 `input`（脱离客户端连接后台独立运行）、`steering`（运行中途插话纠偏）或 `cancel`（紧急中断），并通过 `GET /v1/agents/sessions/{id}/events?after_seq=N&stream=true`（或 `Last-Event-ID`）实现断网零丢失 SSE 续传。
+- **定时与预约自启动任务 (`/v1/agents/automations` + 对话内自调度)**：
+  - 支持标准 5 段 Cron + 时区周期触发（`periodic`，内置 5 分钟最短间隔与防重叠保护）以及未来指定时间单次触发（`one_time`）；
+  - 目标支持每次拉起新会话（`new_session`）或跨次续接同一持久化会话与沙箱工作区（`existing_session`），可通过 Web 控制台「定时任务」页手动管理/立即运行/查看历史输出摘要，也可直接在聊天客户端里用自然语言让 AI 调用 `sandbox_automation` 自动编排（内置无人值守防递归分裂保护）。
+- **管理员总览与隐私安全监控面板**：
+  - 管理员专属「总览与监控」面板提供宿主机内存/负载、数据盘余量、全站沙箱实际物理占盘、SSH/上游代理隧道连通延迟、全站沙箱强制停机与清理，以及脱敏后的七层代理出站域名访问/拦截动态（仅记录目标主机与端口，不读取成员对话内容或沙箱文件）。
+
+---
+
+## 开源协议
+
+本项目基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源。

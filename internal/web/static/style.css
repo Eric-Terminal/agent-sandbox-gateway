@@ -726,6 +726,29 @@ html, body {
 .segmented-inline .segmented-btn { padding: 4px 10px; font-size: 12px; }
 .row-item-blocked { box-shadow: inset 3px 0 0 var(--danger); background: var(--danger-soft); }
 
+/* 定时任务面板与执行记录 */
+.auto-type-seg { margin-bottom: 0; }
+.auto-presets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.auto-error-note { color: var(--danger); font-size: 12px; word-break: break-word; }
+.auto-log-item { padding: 12px 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.auto-log-item:last-child { border-bottom: 0; }
+.auto-log-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.auto-log-output {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.auto-log-error { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+
 /* Toast 轻提示 */
 .toast-root {
   position: fixed;

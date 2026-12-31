@@ -132,6 +132,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sbxSess := newSandboxSessionWithSkills(s, auth.User, preferredSandboxID, agentCtx.Skills)
+	sbxSess.bindAutomationContext(auth.Channel.ID, agentProfileID(agentCtx.Agent))
 	allFileIDs := dedupeNonEmptyStrings(append(metaExt.FileIDs, ciFileIDs...))
 	inputMsgs, err = s.ingestMessagesAttachments(r.Context(), auth.User.ID, sbxSess, inputMsgs, allFileIDs)
 	if err != nil {
@@ -272,7 +273,7 @@ func (s *Server) serveResponsesNonStream(
 			continue
 		}
 
-		sandboxID, err := sbxSess.Ensure(ctx)
+		sandboxID, err := s.ensureSandboxForBuiltinCalls(ctx, sbxSess, builtinCalls)
 		if err != nil {
 			fail(http.StatusTooManyRequests, "sandbox_error", "sandbox_acquire_failed", "获取或启动沙箱失败: "+err.Error())
 			return
@@ -476,7 +477,7 @@ func (s *Server) serveResponsesStream(
 			continue
 		}
 
-		sandboxID, err := sbxSess.Ensure(ctx)
+		sandboxID, err := s.ensureSandboxForBuiltinCalls(ctx, sbxSess, builtinCalls)
 		if err != nil {
 			emitFail("获取或启动沙箱失败: " + err.Error())
 			return

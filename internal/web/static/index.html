@@ -88,6 +88,7 @@
             <button type="button" class="nav-tab active" data-tab="channels">API 转发与 Key</button>
             <button type="button" class="nav-tab" data-tab="sandboxes">我的沙箱</button>
             <button type="button" class="nav-tab" data-tab="agents">Agent 与技能</button>
+            <button type="button" class="nav-tab" data-tab="automations">定时任务</button>
             <button type="button" id="nav-tab-overview" class="nav-tab hidden" data-tab="overview">总览与监控</button>
             <button type="button" id="nav-tab-admin" class="nav-tab hidden" data-tab="admin">用户与激活码</button>
           </nav>
@@ -228,7 +229,24 @@
         </div>
       </section>
 
-      <!-- 标签页 4：管理员总览与监控 -->
+      <!-- 标签页 4：定时任务 -->
+      <section id="panel-automations" class="tab-panel hidden">
+        <div class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>定时与预约任务</h2>
+              <p class="panel-sub">按设定的时间自动在后台唤醒 Agent 和沙箱执行任务。除了在这里手动创建，你也可以在聊天软件里直接跟 AI 说「每天早上 9 点帮我跑一下脚本」，AI 自动建好的任务也会显示在这里。</p>
+            </div>
+            <div class="panel-head-actions">
+              <button type="button" id="btn-refresh-automations" class="btn btn-secondary btn-sm">刷新</button>
+              <button type="button" id="btn-new-automation" class="btn btn-primary btn-sm">新建定时任务</button>
+            </div>
+          </div>
+          <div id="automations-container" class="list-body"></div>
+        </div>
+      </section>
+
+      <!-- 标签页 5：管理员总览与监控 -->
       <section id="panel-overview" class="tab-panel hidden">
         <div class="panel-card">
           <div class="panel-head">
@@ -662,6 +680,88 @@
     </div>
   </div>
 
+  <!-- 模态框：新建 / 编辑定时任务 -->
+  <div id="modal-automation" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-automation-title">
+    <div class="modal-card modal-card-xl modal-scrollable">
+      <div class="modal-head">
+        <h3 id="modal-automation-title">新建定时任务</h3>
+        <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
+      </div>
+      <form id="form-automation" class="form-stack">
+        <input type="hidden" id="auto-id" />
+        <div class="form-grid-2">
+          <div class="field"><label for="auto-name">任务名称</label><input id="auto-name" type="text" maxlength="64" placeholder="例如：每日科技早报" required /></div>
+          <div class="field"><label for="auto-channel-id">走哪个原 API</label><select id="auto-channel-id" required></select></div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field"><label for="auto-agent-id">绑定 Agent 角色（选填）</label><select id="auto-agent-id"><option value="">不绑定（直接对话）</option></select></div>
+          <div class="field"><label for="auto-model">指定模型名（选填）</label><input id="auto-model" class="mono" type="text" maxlength="128" placeholder="留空沿用 Agent 或原 API 默认模型" /></div>
+        </div>
+        <div class="field">
+          <label>触发方式</label>
+          <div class="segmented auto-type-seg" role="tablist" aria-label="触发方式">
+            <button type="button" id="auto-type-periodic" class="segmented-btn active" role="tab" aria-selected="true" data-type="periodic">周期定时 (Cron)</button>
+            <button type="button" id="auto-type-one-time" class="segmented-btn" role="tab" aria-selected="false" data-type="one_time">单次预约时间</button>
+          </div>
+        </div>
+        <div id="auto-periodic-fields" class="form-stack">
+          <div class="auto-presets">
+            <span class="field-hint">常用预设：</span>
+            <button type="button" class="btn btn-ghost btn-sm js-cron-preset" data-cron="0 9 * * *">每天 09:00</button>
+            <button type="button" class="btn btn-ghost btn-sm js-cron-preset" data-cron="30 9 * * 1-5">工作日 09:30</button>
+            <button type="button" class="btn btn-ghost btn-sm js-cron-preset" data-cron="0 * * * *">每小时整点</button>
+            <button type="button" class="btn btn-ghost btn-sm js-cron-preset" data-cron="*/30 * * * *">每 30 分钟</button>
+          </div>
+          <div class="form-grid-2">
+            <div class="field"><label for="auto-expression">Cron 表达式（5 段）</label><input id="auto-expression" class="mono" type="text" maxlength="64" placeholder="0 9 * * *" /><span class="field-hint">最短触发间隔为 5 分钟。</span></div>
+            <div class="field"><label for="auto-timezone">时区 (IANA)</label><input id="auto-timezone" class="mono" type="text" maxlength="64" placeholder="Asia/Shanghai" /></div>
+          </div>
+        </div>
+        <div id="auto-onetime-fields" class="field hidden">
+          <label for="auto-run-at">预约执行时间</label>
+          <input id="auto-run-at" class="mono" type="datetime-local" />
+          <span class="field-hint">按当前浏览器本地时间选择，到点后执行一次。</span>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="auto-target-type">会话策略</label>
+            <select id="auto-target-type">
+              <option value="new_session">每次新建独立会话</option>
+              <option value="existing_session">跨次续接同一会话（保留上下文记忆）</option>
+            </select>
+          </div>
+          <div class="field"><label for="auto-sandbox-id">绑定沙箱（选填）</label><select id="auto-sandbox-id"><option value="">自动按需分配</option></select></div>
+        </div>
+        <div class="field">
+          <label for="auto-prompt">到点执行的指令 (Prompt)</label>
+          <textarea id="auto-prompt" rows="4" placeholder="写下到点后让 AI 自动执行的指令，例如：整理今天的数据并写入 /workspace/report.md" required></textarea>
+        </div>
+        <p id="auto-form-error" class="form-error hidden" role="alert"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost js-close-modal">取消</button>
+          <button type="submit" id="btn-save-automation" class="btn btn-primary">保存任务</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 模态框：定时任务执行记录 -->
+  <div id="modal-automation-logs" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-auto-logs-title">
+    <div class="modal-card modal-card-xl modal-scrollable">
+      <div class="modal-head">
+        <div>
+          <h3 id="modal-auto-logs-title">执行记录</h3>
+          <p id="auto-logs-subtitle" class="field-hint">-</p>
+        </div>
+        <div class="panel-head-actions">
+          <button type="button" id="btn-refresh-auto-logs" class="btn btn-secondary btn-sm">刷新</button>
+          <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
+        </div>
+      </div>
+      <div id="auto-logs-list" class="file-list-box"></div>
+    </div>
+  </div>
+
   <!-- 模态框：危险操作二次确认 -->
   <div id="modal-confirm" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-confirm-title">
     <div class="modal-card">
@@ -683,6 +783,7 @@
   <script src="/static/app.js"></script>
   <script src="/static/envs.js"></script>
   <script src="/static/files_agents.js"></script>
+  <script src="/static/automations.js"></script>
   <script src="/static/overview.js"></script>
   <script src="/static/admin.js"></script>
 </body>

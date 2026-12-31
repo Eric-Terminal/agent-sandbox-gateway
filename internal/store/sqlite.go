@@ -271,6 +271,53 @@ func (s *SQLiteStore) migrate() error {
 			PRIMARY KEY (session_id, seq),
 			FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
 		);`,
+
+		`CREATE TABLE IF NOT EXISTS agent_automations (
+			id TEXT PRIMARY KEY,
+			user_id INTEGER NOT NULL,
+			channel_id INTEGER NOT NULL,
+			agent_id TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			name TEXT NOT NULL,
+			schedule_type TEXT NOT NULL,
+			cron_expression TEXT NOT NULL DEFAULT '',
+			timezone TEXT NOT NULL DEFAULT 'UTC',
+			run_at INTEGER,
+			target_type TEXT NOT NULL,
+			target_session_id TEXT NOT NULL DEFAULT '',
+			sandbox_id TEXT NOT NULL DEFAULT '',
+			prompt TEXT NOT NULL,
+			status TEXT NOT NULL,
+			next_run_at INTEGER,
+			last_run_at INTEGER,
+			last_status TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_by_tool INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+			FOREIGN KEY (channel_id) REFERENCES upstream_channels(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_agent_automations_user_id ON agent_automations(user_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_agent_automations_due ON agent_automations(status, next_run_at);`,
+
+		`CREATE TABLE IF NOT EXISTS automation_invocations (
+			id TEXT PRIMARY KEY,
+			automation_id TEXT NOT NULL,
+			user_id INTEGER NOT NULL,
+			trigger_source TEXT NOT NULL,
+			session_id TEXT NOT NULL DEFAULT '',
+			turn_id TEXT NOT NULL DEFAULT '',
+			sandbox_id TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL,
+			output_preview TEXT NOT NULL DEFAULT '',
+			error_text TEXT NOT NULL DEFAULT '',
+			started_at INTEGER NOT NULL,
+			finished_at INTEGER,
+			FOREIGN KEY (automation_id) REFERENCES agent_automations(id) ON DELETE CASCADE,
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_automation_invocations_auto_started ON automation_invocations(automation_id, started_at DESC);`,
 	}
 
 	for _, ddl := range schema {
