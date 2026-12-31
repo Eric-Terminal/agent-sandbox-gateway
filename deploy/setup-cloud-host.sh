@@ -11,8 +11,10 @@ set -euo pipefail
 
 # 可通过环境变量或命令行参数覆盖的配置项
 SANDBOX_NETWORK_NAME="${SANDBOX_NETWORK_NAME:-sandbox_net}"
+SANDBOX_BRIDGE_IFACE="${SANDBOX_BRIDGE_IFACE:-br_asg_sbx}"
 SANDBOX_NETWORK_SUBNET="${SANDBOX_NETWORK_SUBNET:-172.28.0.0/16}"
 SANDBOX_NETWORK_GATEWAY="${SANDBOX_NETWORK_GATEWAY:-172.28.0.1}"
+SANDBOX_PROXY_PORT="${SANDBOX_PROXY_PORT:-3128}"
 SANDBOX_IMAGE="${SANDBOX_IMAGE:-agent-sandbox-base:latest}"
 SANDBOX_DOCKERFILE="${SANDBOX_DOCKERFILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sandbox.Dockerfile}"
 GVISOR_PLATFORM="${GVISOR_PLATFORM:-systrap}"
@@ -199,14 +201,60 @@ ensure_isolated_network() {
         return
     fi
 
-    log "创建隔离网桥 ${SANDBOX_NETWORK_NAME} (${SANDBOX_NETWORK_SUBNET}, gateway=${SANDBOX_NETWORK_GATEWAY}, --internal, enable_icc=false)..."
+    log "创建隔离网桥 ${SANDBOX_NETWORK_NAME} (iface=${SANDBOX_BRIDGE_IFACE}, ${SANDBOX_NETWORK_SUBNET}, gateway=${SANDBOX_NETWORK_GATEWAY}, --internal, enable_icc=false)..."
     docker network create \
         --driver bridge \
         --internal \
         --subnet "${SANDBOX_NETWORK_SUBNET}" \
         --gateway "${SANDBOX_NETWORK_GATEWAY}" \
         -o com.docker.network.bridge.enable_icc=false \
+        -o "com.docker.network.bridge.name=${SANDBOX_BRIDGE_IFACE}" \
         "${SANDBOX_NETWORK_NAME}"
+}
+
+configure_host_input_firewall() {
+    log "配置宿主机 INPUT 防火墙（沙箱网桥 ${SANDBOX_BRIDGE_IFACE} 仅允许访问 ${SANDBOX_NETWORK_GATEWAY}:${SANDBOX_PROXY_PORT} 七层代理，封锁宿主机其余所有端口）..."
+    apt-get install -y --no-install-recommends iptables >/dev/null 2>&1 || true
+
+    local fw_script="/usr/local/sbin/asg-sandbox-firewall.sh"
+    cat >"${fw_script}" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+IFACE="${SANDBOX_BRIDGE_IFACE}"
+GW="${SANDBOX_NETWORK_GATEWAY}"
+PORT="${SANDBOX_PROXY_PORT}"
+
+if command -v iptables >/dev/null 2>&1; then
+    iptables -N ASG_SANDBOX_IN 2>/dev/null || iptables -F ASG_SANDBOX_IN
+    iptables -A ASG_SANDBOX_IN -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    iptables -A ASG_SANDBOX_IN -p tcp -d "\${GW}" --dport "\${PORT}" -j ACCEPT
+    iptables -A ASG_SANDBOX_IN -j DROP
+    iptables -C INPUT -i "\${IFACE}" -j ASG_SANDBOX_IN 2>/dev/null || iptables -I INPUT 1 -i "\${IFACE}" -j ASG_SANDBOX_IN
+fi
+
+if command -v ip6tables >/dev/null 2>&1; then
+    ip6tables -C INPUT -i "\${IFACE}" -j DROP 2>/dev/null || ip6tables -I INPUT 1 -i "\${IFACE}" -j DROP
+fi
+EOF
+    chmod 0755 "${fw_script}"
+    "${fw_script}"
+
+    cat >/etc/systemd/system/asg-sandbox-firewall.service <<EOF
+[Unit]
+Description=Agent Sandbox Gateway Host INPUT Firewall Lock
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=${fw_script}
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable asg-sandbox-firewall.service
 }
 
 install_tunnel_pubkey() {
@@ -262,6 +310,7 @@ main() {
     configure_docker_daemon
     build_sandbox_image
     ensure_isolated_network
+    configure_host_input_firewall
     install_tunnel_pubkey
     harden_sshd
     log "沙箱宿主机初始化完成。"

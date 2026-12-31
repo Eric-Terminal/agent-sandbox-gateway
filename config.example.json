@@ -12,7 +12,6 @@
     "egress_bandwidth_bps": 4194304,
     "extra_blocked_cidrs": [],
     "direct_domains": [
-      "cn",
       "tsinghua.edu.cn",
       "ustc.edu.cn",
       "aliyun.com",

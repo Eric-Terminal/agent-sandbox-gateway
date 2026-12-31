@@ -104,13 +104,29 @@ func (c *DockerClient) EnsureIsolatedNetwork(ctx context.Context, name, subnet s
 		return "", fmt.Errorf("查询隔离网络 %s 返回异常状态 %d: %s", name, status, strings.TrimSpace(string(body)))
 	}
 
+	bridgeIfName := "br_asg_sbx"
+	if name != "sandbox_net" {
+		// Linux 网卡名上限 IFNAMSIZ 为 15 字节，对自定义网络名做安全截断派生
+		clean := strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				return r
+			}
+			return '_'
+		}, strings.ToLower(name))
+		if len(clean) > 10 {
+			clean = clean[:10]
+		}
+		bridgeIfName = "br_" + clean
+	}
+
 	reqBody := map[string]any{
 		"Name":           name,
 		"CheckDuplicate": true,
 		"Driver":         "bridge",
 		"Internal":       true, // 切断容器默认外网 NAT，强制所有外访经七层代理
 		"Options": map[string]string{
-			"com.docker.network.bridge.enable_icc": "false", // 禁止同网桥内不同沙箱间互相访问
+			"com.docker.network.bridge.enable_icc": "false",      // 禁止同网桥内不同沙箱间互相访问
+			"com.docker.network.bridge.name":       bridgeIfName, // 固定网桥接口名以便宿主机 INPUT 防火墙精确锁死
 		},
 	}
 	if strings.TrimSpace(subnet) != "" {

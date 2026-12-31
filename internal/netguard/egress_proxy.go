@@ -163,18 +163,6 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request, clie
 		return
 	}
 
-	upstreamConn, err := p.router.DialContext(r.Context(), "tcp", net.JoinHostPort(host, port))
-	if err != nil {
-		status := http.StatusBadGateway
-		if errors.Is(err, ErrBlockedTarget) {
-			status = http.StatusForbidden
-		}
-		p.audit(clientIP, sandboxID, userID, r.Method, target, "blocked", err.Error())
-		http.Error(w, "建立上游安全隧道失败: "+err.Error(), status)
-		return
-	}
-	defer upstreamConn.Close()
-
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		p.audit(clientIP, sandboxID, userID, r.Method, target, "error", "hijack_unsupported")
@@ -192,13 +180,45 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request, clie
 		return
 	}
 
-	p.audit(clientIP, sandboxID, userID, r.Method, target, "allowed", "connect_established")
-
-	// 将连接建立前客户端可能已经预读入缓冲的 TLS ClientHello 字节无缝补发。
-	var clientReader io.Reader = clientConn
+	// 合并客户端在收到 200 前可能已预缓冲的字节，先在本地强制校验首包必须为合法 TLS ClientHello 且 SNI 与目标主机一致，
+	// 检验通过后才真正拨号连接上游——彻底封杀借 443 端口偷跑 SSH/明文反弹 Shell/裸 TCP 协议及 Domain Fronting 域前置伪装。
+	var initialReader io.Reader = clientConn
 	if clientRW != nil && clientRW.Reader.Buffered() > 0 {
-		clientReader = clientRW.Reader
+		initialReader = io.MultiReader(io.LimitReader(clientRW.Reader, int64(clientRW.Reader.Buffered())), clientConn)
 	}
+
+	sni, clientHelloBytes, err := SniffTLSClientHello(clientConn, initialReader, 5*time.Second)
+	if err != nil {
+		p.audit(clientIP, sandboxID, userID, r.Method, target, "blocked", "non_tls_payload_on_443")
+		return
+	}
+
+	normHost := NormalizeHost(host)
+	normSNI := NormalizeHost(sni)
+	if net.ParseIP(normHost) == nil {
+		if normSNI == "" || normSNI != normHost {
+			p.audit(clientIP, sandboxID, userID, r.Method, target, "blocked", fmt.Sprintf("tls_sni_mismatch(%s)", normSNI))
+			return
+		}
+	} else if normSNI != "" {
+		if err := p.router.ValidateTargetHost(normSNI); err != nil {
+			p.audit(clientIP, sandboxID, userID, r.Method, target, "blocked", "tls_sni_blocked")
+			return
+		}
+	}
+
+	upstreamConn, err := p.router.DialContext(r.Context(), "tcp", net.JoinHostPort(host, port))
+	if err != nil {
+		p.audit(clientIP, sandboxID, userID, r.Method, target, "blocked", err.Error())
+		return
+	}
+	defer upstreamConn.Close()
+
+	if _, err := upstreamConn.Write(clientHelloBytes); err != nil {
+		return
+	}
+
+	p.audit(clientIP, sandboxID, userID, r.Method, target, "allowed", "tls_connect_established")
 
 	bwLimiter := p.newBandwidthLimiter()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -209,7 +229,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request, clie
 
 	go func() {
 		defer wg.Done()
-		_, _ = copyWithRateLimit(ctx, upstreamConn, clientReader, bwLimiter)
+		_, _ = copyWithRateLimit(ctx, upstreamConn, clientConn, bwLimiter)
 		closeWrite(upstreamConn)
 	}()
 

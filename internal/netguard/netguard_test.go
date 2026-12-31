@@ -444,7 +444,7 @@ func TestEgressProxyPortsSecurityRateAndTunnel(t *testing.T) {
 		}
 	}
 
-	// 4. 合法 CONNECT 443 隧道建立成功并可双向传输
+	// 4. CONNECT 443 隧道内若试图发送非 TLS 的明文协议（如明文 HTTP/SSH/反弹 Shell），必须在嗅探阶段直接掐断且不得触达上游隧道
 	conn, err := net.DialTimeout("tcp", proxy.Addr(), 3*time.Second)
 	if err != nil {
 		t.Fatalf("连接代理失败: %v", err)
@@ -457,26 +457,21 @@ func TestEgressProxyPortsSecurityRateAndTunnel(t *testing.T) {
 		t.Fatalf("读取 CONNECT 响应失败: %v", err)
 	}
 	if cResp.StatusCode != http.StatusOK {
-		t.Fatalf("期望合法 CONNECT 443 返回 200，实际 %d", cResp.StatusCode)
+		t.Fatalf("期望 CONNECT 443 初始握手返回 200 进入 TLS 嗅探，实际 %d", cResp.StatusCode)
 	}
-	// 通过已建立的隧道发一条明文 HTTP 请求给 mock 后端，验证双向转发通畅
-	_, _ = io.WriteString(conn, "GET /tunnel HTTP/1.1\r\nHost: api.example.com\r\nConnection: close\r\n\r\n")
-	tunnelResp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
-	if err != nil {
-		t.Fatalf("通过 CONNECT 隧道读取后端响应失败: %v", err)
-	}
-	tb, _ := io.ReadAll(tunnelResp.Body)
-	_ = tunnelResp.Body.Close()
-	if string(tb) != "egress-http-ok" {
-		t.Fatalf("期望通过 CONNECT 隧道收到 egress-http-ok，实际 %q", string(tb))
+	_, _ = io.WriteString(conn, "SSH-2.0-OpenSSH_9.6\r\n")
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var probe [16]byte
+	if n, rerr := br.Read(probe[:]); rerr == nil && n > 0 {
+		t.Fatalf("期望非 TLS 裸协议被代理直接断开，实际收到 %q", string(probe[:n]))
 	}
 
 	if lookupHits.Load() == 0 {
 		t.Errorf("期望 ipLookup 审计回调被调用")
 	}
-	// 私网/违规请求绝不能发往上游隧道，只有那 2 次合法请求可以到达隧道
-	if got := tunnelCount.Load(); got != 2 {
-		t.Errorf("期望仅 2 次合法请求进入上游隧道，实际 %d 次", got)
+	// 私网/违规及伪装 443 非 TLS 请求绝不能发往上游隧道，只有第 1 步合法的 80 HTTP 请求到达了上游隧道
+	if got := tunnelCount.Load(); got != 1 {
+		t.Errorf("期望仅 1 次合法七层请求进入上游隧道，实际 %d 次", got)
 	}
 }
 

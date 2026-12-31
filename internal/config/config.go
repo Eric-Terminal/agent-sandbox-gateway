@@ -81,7 +81,6 @@ func Default() Config {
 			EgressBurst:        50,
 			EgressBandwidthBPS: 4 * 1024 * 1024, // 单沙箱限速 4MB/s，防止出站带宽耗尽
 			DirectDomains: []string{
-				"cn",
 				"tsinghua.edu.cn",
 				"ustc.edu.cn",
 				"aliyun.com",
