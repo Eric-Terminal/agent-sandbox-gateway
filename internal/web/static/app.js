@@ -179,17 +179,8 @@
     renderAuthMode();
   }
 
-  function showError(id, msg) {
-    const el = $(id);
-    el.textContent = msg;
-    el.classList.remove("hidden");
-  }
-
-  function hideError(id) {
-    const el = $(id);
-    el.textContent = "";
-    el.classList.add("hidden");
-  }
+  function showError(id, msg) { const el = $(id); el.textContent = msg; el.classList.remove("hidden"); }
+  function hideError(id) { const el = $(id); el.textContent = ""; el.classList.add("hidden"); }
 
   function openModal(id) { $(id).classList.remove("hidden"); }
   function closeAllModals() {
@@ -271,28 +262,28 @@
     $("endpoint-base-url").textContent = getOpenAIBaseURL();
 
     const isAdmin = user.role === "admin";
+    $("nav-tab-overview").classList.toggle("hidden", !isAdmin);
     $("nav-tab-admin").classList.toggle("hidden", !isAdmin);
-    if (!isAdmin && state.activeTab === "admin") state.activeTab = "channels";
+    if (!isAdmin && (state.activeTab === "admin" || state.activeTab === "overview")) state.activeTab = "channels";
 
     showView("view-app");
     selectTab(state.activeTab);
   }
 
   function selectTab(tab) {
+    const prev = state.activeTab;
     state.activeTab = tab;
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tab);
     });
-    ["channels", "sandboxes", "agents", "admin"].forEach((name) => {
+    ["channels", "sandboxes", "agents", "overview", "admin"].forEach((name) => {
       $(`panel-${name}`).classList.toggle("hidden", name !== tab);
     });
-
+    if (prev === "overview" && tab !== "overview") window.ASGOverviewPanel?.leave();
     if (tab === "channels") loadChannelsAndKeys();
-    else if (tab === "sandboxes") {
-      loadSandboxes();
-      window.ASGEnvPanel?.load();
-    }
+    else if (tab === "sandboxes") { loadSandboxes(); window.ASGEnvPanel?.load(); }
     else if (tab === "agents") window.ASGFilesAgentsPanel?.load();
+    else if (tab === "overview") window.ASGOverviewPanel?.load();
     else if (tab === "admin") window.ASGAdminPanel?.load();
   }
 
@@ -346,6 +337,7 @@
     state.sandboxPolicy = null;
     window.ASGEnvPanel?.reset();
     window.ASGFilesAgentsPanel?.reset();
+    window.ASGOverviewPanel?.reset();
     window.ASGAdminPanel?.reset();
     await enterAuthView();
     showToast("已退出登录");
@@ -597,37 +589,22 @@
     archived: { label: "已压缩归档", cls: "badge-neutral" },
   };
 
-  function formatIdleMinutes(mins) {
-    if (mins >= 60 && mins % 60 === 0) return `${mins / 60} 小时`;
-    return `${mins} 分钟`;
-  }
-
-  function formatIdleHours(hours) {
-    if (hours >= 24 && hours % 24 === 0) return `${hours / 24} 天`;
-    return `${hours} 小时`;
-  }
+  const formatIdleMinutes = (m) => (m >= 60 && m % 60 === 0 ? `${m / 60} 小时` : `${m} 分钟`);
+  const formatIdleHours = (h) => (h >= 24 && h % 24 === 0 ? `${h / 24} 天` : `${h} 小时`);
 
   function buildSandboxSummaryText(hotCount, quota, policy) {
     const p = policy || {};
     const maxRetained = Number(p.max_retained || 0);
     const stopMins = Number(p.stop_idle_minutes || 0);
     const expireHours = Number(p.expire_idle_hours || 0);
-
     const head = maxRetained > 0
       ? `当前运行中 ${hotCount} / 最多同时运行 ${quota} 个（最多保留 ${maxRetained} 个历史沙箱）。`
       : `当前运行中 ${hotCount} / 最多同时运行 ${quota} 个。`;
-
     const rules = [];
-    if (stopMins > 0) {
-      rules.push(`闲置 ${formatIdleMinutes(stopMins)}自动停机释放内存`);
-    }
-    if (expireHours > 0 && maxRetained > 0) {
-      rules.push(`超过 ${formatIdleHours(expireHours)}未用或超出保留上限时会自动清理最旧的沙箱`);
-    } else if (expireHours > 0) {
-      rules.push(`超过 ${formatIdleHours(expireHours)}未用时会自动清理`);
-    } else if (maxRetained > 0) {
-      rules.push("超出保留上限时会自动清理最旧的沙箱");
-    }
+    if (stopMins > 0) rules.push(`闲置 ${formatIdleMinutes(stopMins)}自动停机释放内存`);
+    if (expireHours > 0 && maxRetained > 0) rules.push(`超过 ${formatIdleHours(expireHours)}未用或超出保留上限时会自动清理最旧的沙箱`);
+    else if (expireHours > 0) rules.push(`超过 ${formatIdleHours(expireHours)}未用时会自动清理`);
+    else if (maxRetained > 0) rules.push("超出保留上限时会自动清理最旧的沙箱");
     return rules.length > 0 ? `${head}${rules.join("，")}。` : head;
   }
 

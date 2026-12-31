@@ -98,6 +98,8 @@ func (s *Server) serveResponsesBackground(
 	}
 	authCopy := *auth
 
+	trk := s.beginCallTrack(auth.User.ID, "responses", req.Model, false, sbxSess)
+
 	s.bgWg.Add(1)
 	go func() {
 		defer s.bgWg.Done()
@@ -117,6 +119,7 @@ func (s *Server) serveResponsesBackground(
 			toolsCopy,
 			sbxSess,
 			envCopy,
+			trk,
 		)
 	}()
 
@@ -141,7 +144,9 @@ func (s *Server) runResponsesBackgroundWorker(
 	mergedTools []model.ToolDefinition,
 	sbxSess *sandboxSession,
 	sandboxEnv []string,
+	trk *callTracker,
 ) {
+	defer trk.Finish(ctx)
 	currentTools := mergedTools
 	maxSteps := s.cfg.Harness.MaxToolSteps
 	finalModel := req.Model
@@ -149,6 +154,13 @@ func (s *Server) runResponsesBackgroundWorker(
 	var externalCalls []model.ToolCall
 
 	saveTerminal := func(status, errText string, respObj responseObject) {
+		trk.SetModel(finalModel)
+		switch status {
+		case "failed":
+			trk.MarkError()
+		case "cancelled":
+			trk.MarkCanceled()
+		}
 		respObj.ID = respID
 		respObj.Object = "response"
 		respObj.CreatedAt = createdAt.Unix()
@@ -266,7 +278,7 @@ func (s *Server) runResponsesBackgroundWorker(
 				saveTerminal("cancelled", "后台任务已取消", responseObject{Output: []responseItem{}})
 				return
 			}
-			toolOutput, _ := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, sandboxEnv, tc)
+			toolOutput, _ := s.execBuiltinToolTracked(ctx, sbxSess, sandboxID, publicBaseURL, sandboxEnv, tc)
 			toolMsg := model.ChatMessage{
 				Role:       "tool",
 				ToolCallID: tc.ID,

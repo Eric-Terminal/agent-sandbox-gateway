@@ -487,6 +487,7 @@ func (m *mockRepo) Close() error                                                
 // mockSandboxManager 模拟沙箱列表查询、重置与彻底销毁行为。
 type mockSandboxManager struct {
 	mu           sync.Mutex
+	repo         *mockRepo
 	items        map[string]model.SandboxInfo
 	resetRecords []struct {
 		userID int64
@@ -541,9 +542,15 @@ func (m *mockSandboxManager) Reset(_ context.Context, userID int64, sandboxID st
 	}{userID: userID, id: sandboxID, wipe: wipeWorkspace})
 	if wipeWorkspace {
 		delete(m.items, sandboxID)
+		if m.repo != nil {
+			_ = m.repo.DeleteSandboxRecord(context.Background(), sandboxID)
+		}
 	} else {
 		item.State = model.SandboxStopped
 		m.items[sandboxID] = item
+		if m.repo != nil {
+			_ = m.repo.UpsertSandbox(context.Background(), &item)
+		}
 	}
 	return nil
 }
@@ -559,6 +566,9 @@ func (m *mockSandboxManager) Destroy(_ context.Context, userID int64, sandboxID 
 		id     string
 	}{userID: userID, id: sandboxID})
 	delete(m.items, sandboxID)
+	if m.repo != nil {
+		_ = m.repo.DeleteSandboxRecord(context.Background(), sandboxID)
+	}
 	return nil
 }
 func (m *mockSandboxManager) FindSandboxByIP(_ string) (string, int64, bool) { return "", 0, false }

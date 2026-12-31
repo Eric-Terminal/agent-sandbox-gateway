@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
 
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/config"
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/telemetry"
 )
 
 // IPLookupFunc 根据沙箱容器源 IP 反查所属沙箱 ID 与用户 ID，用于访问审计关联。
@@ -39,9 +41,15 @@ type EgressProxy struct {
 	limMu    sync.Mutex
 	limiters map[string]*clientLimiter
 
-	srvMu    sync.Mutex
-	server   *http.Server
-	listener net.Listener
+	srvMu     sync.Mutex
+	server    *http.Server
+	listener  net.Listener
+	telemetry atomic.Pointer[telemetry.Collector]
+}
+
+// SetTelemetry 注入运行态遥测采集器，用于记录脱敏后的沙箱七层出站访问与拦截动态。
+func (p *EgressProxy) SetTelemetry(col *telemetry.Collector) {
+	p.telemetry.Store(col)
 }
 
 // NewEgressProxy 创建沙箱七层出站过滤代理实例。
@@ -415,6 +423,17 @@ func (p *EgressProxy) audit(clientIP, sandboxID string, userID int64, method, ta
 		"decision", decision,
 		"reason", reason,
 	)
+	if col := p.telemetry.Load(); col != nil {
+		col.RecordEgress(telemetry.EgressEvent{
+			UserID:     userID,
+			SandboxID:  sandboxID,
+			ClientIP:   clientIP,
+			Method:     method,
+			TargetHost: target,
+			Decision:   decision,
+			Reason:     reason,
+		})
+	}
 }
 
 func extractClientIP(remoteAddr string) string {

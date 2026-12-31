@@ -88,6 +88,7 @@
             <button type="button" class="nav-tab active" data-tab="channels">API 转发与 Key</button>
             <button type="button" class="nav-tab" data-tab="sandboxes">我的沙箱</button>
             <button type="button" class="nav-tab" data-tab="agents">Agent 与技能</button>
+            <button type="button" id="nav-tab-overview" class="nav-tab hidden" data-tab="overview">总览与监控</button>
             <button type="button" id="nav-tab-admin" class="nav-tab hidden" data-tab="admin">用户与激活码</button>
           </nav>
         </div>
@@ -227,7 +228,67 @@
         </div>
       </section>
 
-      <!-- 标签页 4：管理员用户与激活码 -->
+      <!-- 标签页 4：管理员总览与监控 -->
+      <section id="panel-overview" class="tab-panel hidden">
+        <div class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>全局资源与宿主机总览</h2>
+              <p class="panel-sub">仅展示运行状态、资源用量与目标域名，不读取任何成员的对话内容或沙箱文件。<span id="overview-updated-at" class="overview-updated-at"></span></p>
+            </div>
+            <div class="panel-head-actions">
+              <label class="checkbox-inline overview-auto-toggle">
+                <input type="checkbox" id="overview-auto-refresh" checked />
+                <span>每 10 秒自动刷新</span>
+              </label>
+              <button type="button" id="btn-refresh-overview" class="btn btn-secondary btn-sm">刷新</button>
+            </div>
+          </div>
+          <div id="overview-stats-grid" class="overview-grid"></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>全站沙箱管控</h2>
+              <p id="overview-sandboxes-summary" class="panel-sub">查看全部成员的沙箱状态与磁盘占用，支持强制停机释放内存或彻底清理。</p>
+            </div>
+            <div class="panel-head-actions">
+              <select id="overview-sandbox-state" class="filter-control" aria-label="按沙箱状态筛选">
+                <option value="">全部状态</option>
+                <option value="hot">运行中</option>
+                <option value="frozen">休眠中</option>
+                <option value="stopped">已停机</option>
+                <option value="archived">已压缩归档</option>
+              </select>
+              <input id="overview-sandbox-search" class="filter-control" type="search" placeholder="搜索用户名或沙箱 ID" aria-label="搜索用户名或沙箱 ID" />
+            </div>
+          </div>
+          <div id="overview-sandboxes-container" class="list-body"></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>沙箱出站与调用动态</h2>
+              <p id="overview-activity-summary" class="panel-sub">仅展示目标域名、判定结果、调用协议与耗时，不包含请求正文或文件内容。</p>
+            </div>
+            <div class="panel-head-actions">
+              <div class="segmented segmented-inline" role="tablist" aria-label="动态视图切换">
+                <button type="button" id="overview-feed-egress" class="segmented-btn active" role="tab" aria-selected="true" data-feed="egress">七层出站与拦截</button>
+                <button type="button" id="overview-feed-calls" class="segmented-btn" role="tab" aria-selected="false" data-feed="calls">最近 API 调用</button>
+              </div>
+              <label id="overview-blocked-filter-wrap" class="checkbox-inline overview-auto-toggle">
+                <input type="checkbox" id="overview-egress-blocked-only" />
+                <span>只看拦截记录</span>
+              </label>
+            </div>
+          </div>
+          <div id="overview-activity-container" class="list-body"></div>
+        </div>
+      </section>
+
+      <!-- 标签页 5：管理员用户与激活码 -->
       <section id="panel-admin" class="tab-panel hidden">
         <div class="panel-card">
           <div class="panel-head">
@@ -622,6 +683,7 @@
   <script src="/static/app.js"></script>
   <script src="/static/envs.js"></script>
   <script src="/static/files_agents.js"></script>
+  <script src="/static/overview.js"></script>
   <script src="/static/admin.js"></script>
 </body>
 </html>

@@ -237,6 +237,7 @@ type sandboxSession struct {
 	sandboxLoaded bool
 	skills        []model.Skill
 	skillsMounted bool
+	tools         toolUsageCounter
 }
 
 func newSandboxSessionWithSkills(s *Server, user model.User, preferredID string, skills []model.Skill) *sandboxSession {
@@ -325,6 +326,8 @@ func (s *Server) serveChatCompletionsStream(
 	sandboxEnv []string,
 ) {
 	ctx := r.Context()
+	trk := s.beginCallTrack(auth.User.ID, "chat_completions", req.Model, true, sbxSess)
+	defer trk.Finish(ctx)
 	publicBaseURL := s.resolvePublicBaseURL(r)
 	if bid := sbxSess.BoundSandboxID(); bid != "" {
 		w.Header().Set("X-Sandbox-ID", bid)
@@ -370,6 +373,7 @@ func (s *Server) serveChatCompletionsStream(
 	}
 
 	emitStreamError := func(msg string) {
+		trk.MarkError()
 		_ = sw.WriteData(openAIErrorEnvelope{
 			Error: openAIErrorBody{
 				Message: msg,
@@ -488,7 +492,7 @@ func (s *Server) serveChatCompletionsStream(
 
 		for _, tc := range builtinCalls {
 			_ = emitDelta(stepModel, "", fmt.Sprintf("\n> 🛠️ 执行 %s ...\n", tc.Function.Name))
-			toolOutput, summary := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, sandboxEnv, tc)
+			toolOutput, summary := s.execBuiltinToolTracked(ctx, sbxSess, sandboxID, publicBaseURL, sandboxEnv, tc)
 			_ = emitDelta(stepModel, "", fmt.Sprintf("> ✅ %s：%s\n", tc.Function.Name, summary))
 
 			toolMsg := model.ChatMessage{
@@ -584,6 +588,12 @@ func (s *Server) serveChatCompletionsNonStream(
 	sandboxEnv []string,
 ) {
 	ctx := r.Context()
+	trk := s.beginCallTrack(auth.User.ID, "chat_completions", req.Model, false, sbxSess)
+	defer trk.Finish(ctx)
+	fail := func(status int, errType, code, msg string) {
+		trk.MarkError()
+		writeOpenAIError(w, status, errType, code, msg)
+	}
 	publicBaseURL := s.resolvePublicBaseURL(r)
 
 	var expandedTurn []model.ChatMessage
@@ -595,7 +605,7 @@ func (s *Server) serveChatCompletionsNonStream(
 	for stepIdx := 0; stepIdx <= maxSteps; stepIdx++ {
 		payload, err := buildUpstreamPayload(rawMap, req.Model, upstreamMsgs, currentTools, false)
 		if err != nil {
-			writeOpenAIError(w, http.StatusInternalServerError, "server_error", "build_payload_failed", "构造上游请求失败: "+err.Error())
+			fail(http.StatusInternalServerError, "server_error", "build_payload_failed", "构造上游请求失败: "+err.Error())
 			return
 		}
 
@@ -603,10 +613,10 @@ func (s *Server) serveChatCompletionsNonStream(
 		if err != nil {
 			var upErr *upstreamHTTPError
 			if errors.As(err, &upErr) {
-				writeOpenAIError(w, upErr.StatusCode, "upstream_error", "upstream_http_error", upErr.Error())
+				fail(upErr.StatusCode, "upstream_error", "upstream_http_error", upErr.Error())
 				return
 			}
-			writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "upstream_request_failed", err.Error())
+			fail(http.StatusBadGateway, "upstream_error", "upstream_request_failed", err.Error())
 			return
 		}
 		lastStep = stepRes
@@ -662,7 +672,7 @@ func (s *Server) serveChatCompletionsNonStream(
 
 		sandboxID, err := sbxSess.Ensure(ctx)
 		if err != nil {
-			writeOpenAIError(w, http.StatusTooManyRequests, "sandbox_error", "sandbox_acquire_failed", "获取或启动沙箱失败: "+err.Error())
+			fail(http.StatusTooManyRequests, "sandbox_error", "sandbox_acquire_failed", "获取或启动沙箱失败: "+err.Error())
 			return
 		}
 
@@ -675,7 +685,7 @@ func (s *Server) serveChatCompletionsNonStream(
 		expandedTurn = append(expandedTurn, assistantMsg)
 
 		for _, tc := range builtinCalls {
-			toolOutput, summary := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, sandboxEnv, tc)
+			toolOutput, summary := s.execBuiltinToolTracked(ctx, sbxSess, sandboxID, publicBaseURL, sandboxEnv, tc)
 			reasoningTrace.WriteString(fmt.Sprintf("\n> 🛠️ %s：%s\n", tc.Function.Name, summary))
 			toolMsg := model.ChatMessage{
 				Role:       "tool",
@@ -701,7 +711,7 @@ func (s *Server) serveChatCompletionsNonStream(
 		writeNonStreamChatResponse(w, req.Model, lastStep, reasoningTrace.String(), nil)
 		return
 	}
-	writeOpenAIError(w, http.StatusInternalServerError, "server_error", "empty_response", "上游未返回有效回复")
+	fail(http.StatusInternalServerError, "server_error", "empty_response", "上游未返回有效回复")
 }
 
 func writeNonStreamChatResponse(

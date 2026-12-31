@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -22,6 +23,7 @@ import (
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/netguard"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/sandbox"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/telemetry"
 )
 
 const (
@@ -42,6 +44,12 @@ type ConsoleServer struct {
 	vault     *crypto.Vault
 	netRouter netguard.Router
 	limiter   *ipRateLimiter
+	telemetry atomic.Pointer[telemetry.Collector]
+}
+
+// SetTelemetry 注入运行态遥测采集器，供管理员总览与监控面板读取实时指标。
+func (s *ConsoleServer) SetTelemetry(col *telemetry.Collector) {
+	s.telemetry.Store(col)
 }
 
 // NewConsoleServer 组装控制面服务实例。
@@ -107,7 +115,11 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/agents/{id}", s.withCSRF(s.withActiveUser(s.handleUpdateAgent)))
 	mux.HandleFunc("DELETE /api/agents/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteAgent)))
 
-	// 管理员用户与激活码管理接口
+	// 管理员用户、激活码与系统监控接口
+	mux.HandleFunc("GET /api/admin/overview", s.withAdmin(s.handleAdminOverview))
+	mux.HandleFunc("GET /api/admin/sandboxes", s.withAdmin(s.handleAdminListSandboxes))
+	mux.HandleFunc("POST /api/admin/sandboxes/{id}/stop", s.withCSRF(s.withAdmin(s.handleAdminStopSandbox)))
+	mux.HandleFunc("DELETE /api/admin/sandboxes/{id}", s.withCSRF(s.withAdmin(s.handleAdminDeleteSandbox)))
 	mux.HandleFunc("GET /api/admin/invites", s.withAdmin(s.handleAdminListInvites))
 	mux.HandleFunc("POST /api/admin/invites", s.withCSRF(s.withAdmin(s.handleAdminCreateInvite)))
 	mux.HandleFunc("DELETE /api/admin/invites/{id}", s.withCSRF(s.withAdmin(s.handleAdminDeleteInvite)))

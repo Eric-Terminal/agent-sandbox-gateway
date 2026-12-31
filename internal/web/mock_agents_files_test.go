@@ -223,7 +223,15 @@ func (m *mockRepo) ListSandboxesByUser(_ context.Context, userID int64) ([]model
 	}
 	return res, nil
 }
-func (m *mockRepo) ListAllSandboxes(_ context.Context) ([]model.SandboxInfo, error) { return nil, nil }
+func (m *mockRepo) ListAllSandboxes(_ context.Context) ([]model.SandboxInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	res := make([]model.SandboxInfo, 0, len(m.sandboxes))
+	for _, sb := range m.sandboxes {
+		res = append(res, *sb)
+	}
+	return res, nil
+}
 func (m *mockRepo) DeleteSandboxRecord(_ context.Context, sandboxID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -269,6 +269,8 @@ func (s *Server) runAgentSessionTurn(
 	publicBaseURL string,
 ) {
 	sbxSess := newSandboxSessionWithSkills(s, auth.User, sess.SandboxID, skills)
+	trk := s.beginCallTrack(auth.User.ID, "agent_session", sess.Model, true, sbxSess)
+	defer trk.Finish(ctx)
 
 	saveSessionState := func(status model.AgentSessionStatus) {
 		sess.Status = status
@@ -282,6 +284,7 @@ func (s *Server) runAgentSessionTurn(
 	}
 
 	finishCancelled := func() {
+		trk.MarkCanceled()
 		saveSessionState(model.SessionCancelled)
 		_, _ = s.emitSessionEvent(rt, sess.ID, turnID, "turn.cancelled", map[string]any{
 			"reason":     "当前任务已被取消",
@@ -290,6 +293,7 @@ func (s *Server) runAgentSessionTurn(
 	}
 
 	finishFailed := func(msg string) {
+		trk.MarkError()
 		saveSessionState(model.SessionFailed)
 		_, _ = s.emitSessionEvent(rt, sess.ID, turnID, "turn.failed", map[string]any{
 			"error":      msg,
@@ -472,7 +476,7 @@ func (s *Server) runAgentSessionTurn(
 				"name":      tc.Function.Name,
 				"arguments": tc.Function.Arguments,
 			})
-			toolOutput, summary := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, resolvedEnv.EnvPairs, tc)
+			toolOutput, summary := s.execBuiltinToolTracked(ctx, sbxSess, sandboxID, publicBaseURL, resolvedEnv.EnvPairs, tc)
 			if ctx.Err() != nil {
 				finishCancelled()
 				return

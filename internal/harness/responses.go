@@ -194,6 +194,12 @@ func (s *Server) serveResponsesNonStream(
 	shouldStore bool,
 ) {
 	ctx := r.Context()
+	trk := s.beginCallTrack(auth.User.ID, "responses", req.Model, false, sbxSess)
+	defer trk.Finish(ctx)
+	fail := func(status int, errType, code, msg string) {
+		trk.MarkError()
+		writeOpenAIError(w, status, errType, code, msg)
+	}
 	publicBaseURL := s.resolvePublicBaseURL(r)
 	currentTools := mergedTools
 	maxSteps := s.cfg.Harness.MaxToolSteps
@@ -205,21 +211,22 @@ func (s *Server) serveResponsesNonStream(
 	for stepIdx := 0; stepIdx <= maxSteps; stepIdx++ {
 		payload, err := buildUpstreamPayload(rawExtra, req.Model, upstreamMsgs, currentTools, false)
 		if err != nil {
-			writeOpenAIError(w, http.StatusInternalServerError, "server_error", "build_payload_failed", "构造上游请求失败: "+err.Error())
+			fail(http.StatusInternalServerError, "server_error", "build_payload_failed", "构造上游请求失败: "+err.Error())
 			return
 		}
 		stepRes, err := s.callUpstreamNonStream(ctx, auth, payload)
 		if err != nil {
 			var upErr *upstreamHTTPError
 			if errors.As(err, &upErr) {
-				writeOpenAIError(w, upErr.StatusCode, "upstream_error", "upstream_http_error", upErr.Error())
+				fail(upErr.StatusCode, "upstream_error", "upstream_http_error", upErr.Error())
 				return
 			}
-			writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "upstream_request_failed", err.Error())
+			fail(http.StatusBadGateway, "upstream_error", "upstream_request_failed", err.Error())
 			return
 		}
 		if stepRes.Model != "" {
 			finalModel = stepRes.Model
+			trk.SetModel(finalModel)
 		}
 
 		if len(stepRes.ToolCalls) == 0 {
@@ -267,7 +274,7 @@ func (s *Server) serveResponsesNonStream(
 
 		sandboxID, err := sbxSess.Ensure(ctx)
 		if err != nil {
-			writeOpenAIError(w, http.StatusTooManyRequests, "sandbox_error", "sandbox_acquire_failed", "获取或启动沙箱失败: "+err.Error())
+			fail(http.StatusTooManyRequests, "sandbox_error", "sandbox_acquire_failed", "获取或启动沙箱失败: "+err.Error())
 			return
 		}
 
@@ -280,7 +287,7 @@ func (s *Server) serveResponsesNonStream(
 		historyMsgs = append(historyMsgs, assistantMsg)
 
 		for _, tc := range builtinCalls {
-			toolOutput, _ := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, sandboxEnv, tc)
+			toolOutput, _ := s.execBuiltinToolTracked(ctx, sbxSess, sandboxID, publicBaseURL, sandboxEnv, tc)
 			toolMsg := model.ChatMessage{
 				Role:       "tool",
 				ToolCallID: tc.ID,
@@ -343,6 +350,8 @@ func (s *Server) serveResponsesStream(
 	shouldStore bool,
 ) {
 	ctx := r.Context()
+	trk := s.beginCallTrack(auth.User.ID, "responses", req.Model, true, sbxSess)
+	defer trk.Finish(ctx)
 	publicBaseURL := s.resolvePublicBaseURL(r)
 	boundID := sbxSess.BoundSandboxID()
 	if boundID != "" {
@@ -376,6 +385,7 @@ func (s *Server) serveResponsesStream(
 	finalModel := req.Model
 
 	emitFail := func(msg string) {
+		trk.MarkError()
 		_ = sw.WriteNamedEvent("response.failed", map[string]any{
 			"type": "response.failed",
 			"error": openAIErrorBody{
@@ -422,6 +432,7 @@ func (s *Server) serveResponsesStream(
 		}
 		if stepRes.Model != "" {
 			finalModel = stepRes.Model
+			trk.SetModel(finalModel)
 		}
 
 		if len(stepRes.ToolCalls) == 0 {
@@ -484,7 +495,7 @@ func (s *Server) serveResponsesStream(
 				"type":  "response.reasoning_summary_text.delta",
 				"delta": fmt.Sprintf("\n> 🛠️ 执行 %s ...\n", tc.Function.Name),
 			})
-			toolOutput, summary := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, sandboxEnv, tc)
+			toolOutput, summary := s.execBuiltinToolTracked(ctx, sbxSess, sandboxID, publicBaseURL, sandboxEnv, tc)
 			_ = sw.WriteNamedEvent("response.reasoning_summary_text.delta", map[string]any{
 				"type":  "response.reasoning_summary_text.delta",
 				"delta": fmt.Sprintf("> ✅ %s：%s\n", tc.Function.Name, summary),

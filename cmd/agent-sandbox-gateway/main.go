@@ -20,6 +20,7 @@ import (
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/netguard"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/sandbox"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/telemetry"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/web"
 )
 
@@ -102,9 +103,12 @@ func main() {
 		}
 	}()
 
+	telemetryCollector := telemetry.NewCollector(telemetry.DefaultBufferSize)
+
 	var egressProxy *netguard.EgressProxy
 	if strings.TrimSpace(cfg.Network.EgressListenAddr) != "" {
 		egressProxy = netguard.NewEgressProxy(cfg.Network, netRouter, sbxMgr.FindSandboxByIP)
+		egressProxy.SetTelemetry(telemetryCollector)
 		if err := egressProxy.Start(); err != nil {
 			if dockerReady {
 				slog.Error("启动沙箱七层出站过滤网关失败", "addr", cfg.Network.EgressListenAddr, "err", err)
@@ -122,9 +126,11 @@ func main() {
 
 	mux := http.NewServeMux()
 	harnessSrv := harness.NewServer(cfg, repo, sbxMgr, vault, netRouter)
+	harnessSrv.SetTelemetry(telemetryCollector)
 	harnessSrv.RegisterRoutes(mux)
 
 	consoleSrv := web.NewConsoleServer(cfg, repo, sbxMgr, vault, netRouter)
+	consoleSrv.SetTelemetry(telemetryCollector)
 	consoleSrv.RegisterRoutes(mux)
 
 	httpSrv := &http.Server{

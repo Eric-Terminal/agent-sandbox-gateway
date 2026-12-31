@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/config"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/crypto"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/netguard"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/sandbox"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/telemetry"
 )
 
 // Server 聚合数据面协议处理所需的配置、存储、沙箱调度、密钥库、安全出站路由与异步任务管理器。
@@ -27,6 +29,7 @@ type Server struct {
 	bgCancels map[string]context.CancelFunc
 	bgWg      sync.WaitGroup
 	sessions  *sessionHub
+	telemetry atomic.Pointer[telemetry.Collector]
 }
 
 // NewServer 构造数据面协议引擎并对缺失的 Harness 阈值配置应用安全默认值。
