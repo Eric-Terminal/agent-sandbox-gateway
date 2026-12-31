@@ -124,7 +124,7 @@ main() {
     echo "========================================================================"
     echo "请将以下受限公钥行添加到远端宿主机 (${RELAY_REMOTE_HOST}) 的 authorized_keys："
     echo
-    echo "restrict,port-forwarding,permitlisten=\"127.0.0.1:${REMOTE_TUNNEL_PORT}\" ${pubkey}"
+    echo "restrict,port-forwarding,permitlisten=\"127.0.0.1:${REMOTE_TUNNEL_PORT}\",command=\"/bin/false\" ${pubkey}"
     echo
     echo "也可直接传递给宿主机初始化脚本："
     echo "  ./setup-cloud-host.sh --tunnel-port ${REMOTE_TUNNEL_PORT} --tunnel-pubkey '${pubkey}'"

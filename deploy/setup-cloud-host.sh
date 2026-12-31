@@ -23,6 +23,7 @@ DOCKER_REGISTRY_MIRRORS="${DOCKER_REGISTRY_MIRRORS:-}"
 HARDEN_SSHD="${HARDEN_SSHD:-false}"
 TUNNEL_LISTEN_PORT="${TUNNEL_LISTEN_PORT:-17890}"
 TUNNEL_PUBKEY="${TUNNEL_PUBKEY:-}"
+BOOTSTRAP_PROXY="${BOOTSTRAP_PROXY:-}"
 SSH_AUTHORIZED_KEYS="${SSH_AUTHORIZED_KEYS:-/root/.ssh/authorized_keys}"
 
 usage() {
@@ -39,6 +40,7 @@ usage() {
   --harden-sshd              在确认 authorized_keys 非空后关闭 SSH 密码登录
   --tunnel-port PORT         SSH 反向隧道允许监听的本机回环端口（默认: 17890）
   --tunnel-pubkey KEY        受限反向隧道客户端的 SSH 公钥内容（自动附加 restrict 限制）
+  --bootstrap-proxy URL      仅在下载 gVisor 与初次拉取基础镜像期间临时使用的 HTTP 代理（完成后自动清除）
   -h, --help                 显示此帮助信息
 EOF
 }
@@ -54,6 +56,7 @@ while [[ $# -gt 0 ]]; do
         --harden-sshd) HARDEN_SSHD="true"; shift ;;
         --tunnel-port) TUNNEL_LISTEN_PORT="$2"; shift 2 ;;
         --tunnel-pubkey) TUNNEL_PUBKEY="$2"; shift 2 ;;
+        --bootstrap-proxy) BOOTSTRAP_PROXY="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "错误: 未知参数 $1" >&2; usage; exit 1 ;;
     esac
@@ -130,10 +133,15 @@ install_gvisor() {
     tmp_dir="$(mktemp -d)"
     trap 'rm -rf "${tmp_dir}"' RETURN
 
-    curl -fsSL "${gvisor_url}/runsc" -o "${tmp_dir}/runsc"
-    curl -fsSL "${gvisor_url}/runsc.sha512" -o "${tmp_dir}/runsc.sha512"
-    curl -fsSL "${gvisor_url}/containerd-shim-runsc-v1" -o "${tmp_dir}/containerd-shim-runsc-v1"
-    curl -fsSL "${gvisor_url}/containerd-shim-runsc-v1.sha512" -o "${tmp_dir}/containerd-shim-runsc-v1.sha512"
+    local curl_proxy_args=()
+    if [[ -n "${BOOTSTRAP_PROXY}" ]]; then
+        curl_proxy_args=(-x "${BOOTSTRAP_PROXY}")
+    fi
+
+    curl -fsSL "${curl_proxy_args[@]}" "${gvisor_url}/runsc" -o "${tmp_dir}/runsc"
+    curl -fsSL "${curl_proxy_args[@]}" "${gvisor_url}/runsc.sha512" -o "${tmp_dir}/runsc.sha512"
+    curl -fsSL "${curl_proxy_args[@]}" "${gvisor_url}/containerd-shim-runsc-v1" -o "${tmp_dir}/containerd-shim-runsc-v1"
+    curl -fsSL "${curl_proxy_args[@]}" "${gvisor_url}/containerd-shim-runsc-v1.sha512" -o "${tmp_dir}/containerd-shim-runsc-v1.sha512"
 
     (
         cd "${tmp_dir}"
@@ -188,11 +196,31 @@ build_sandbox_image() {
     fi
 
     log "构建沙箱基础镜像 ${SANDBOX_IMAGE}（USE_CN_MIRROR=${mirror_arg}）..."
+    local dropin_dir="/etc/systemd/system/docker.service.d"
+    local dropin_file="${dropin_dir}/99-asg-bootstrap-proxy.conf"
+    if [[ -n "${BOOTSTRAP_PROXY}" ]]; then
+        mkdir -p "${dropin_dir}"
+        cat >"${dropin_file}" <<EOF
+[Service]
+Environment="HTTP_PROXY=${BOOTSTRAP_PROXY}"
+Environment="HTTPS_PROXY=${BOOTSTRAP_PROXY}"
+Environment="NO_PROXY=localhost,127.0.0.1,tsinghua.edu.cn,huaweicloud.com,aliyun.com,aliyuncs.com,npmmirror.com"
+EOF
+        systemctl daemon-reload
+        systemctl restart docker
+    fi
+
     docker build \
         --build-arg "USE_CN_MIRROR=${mirror_arg}" \
         -f "${SANDBOX_DOCKERFILE}" \
         -t "${SANDBOX_IMAGE}" \
         "$(dirname "${SANDBOX_DOCKERFILE}")"
+
+    if [[ -f "${dropin_file}" ]]; then
+        rm -f "${dropin_file}"
+        systemctl daemon-reload
+        systemctl restart docker
+    fi
 }
 
 ensure_isolated_network() {
@@ -275,7 +303,7 @@ install_tunnel_pubkey() {
         return
     fi
 
-    local entry="restrict,port-forwarding,permitlisten=\"127.0.0.1:${TUNNEL_LISTEN_PORT}\" ${TUNNEL_PUBKEY}"
+    local entry="restrict,port-forwarding,permitlisten=\"127.0.0.1:${TUNNEL_LISTEN_PORT}\",command=\"/bin/false\" ${TUNNEL_PUBKEY}"
     printf '%s\n' "${entry}" >>"${SSH_AUTHORIZED_KEYS}"
 }
 
