@@ -72,6 +72,7 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/register", s.withCSRF(s.withAuthRateLimit(s.handleRegister)))
 	mux.HandleFunc("POST /api/auth/login", s.withCSRF(s.withAuthRateLimit(s.handleLogin)))
 	mux.HandleFunc("POST /api/auth/logout", s.withCSRF(s.handleLogout))
+	mux.HandleFunc("POST /api/auth/password", s.withCSRF(s.withAuthenticated(s.handleChangePassword)))
 	mux.HandleFunc("GET /api/auth/me", s.withAuthenticated(s.handleMe))
 
 	// 已激活用户工作台接口
@@ -112,6 +113,7 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/admin/invites/{id}", s.withCSRF(s.withAdmin(s.handleAdminDeleteInvite)))
 	mux.HandleFunc("GET /api/admin/users", s.withAdmin(s.handleAdminListUsers))
 	mux.HandleFunc("PATCH /api/admin/users/{id}", s.withCSRF(s.withAdmin(s.handleAdminUpdateUser)))
+	mux.HandleFunc("POST /api/admin/users/{id}/password", s.withCSRF(s.withAdmin(s.handleAdminResetUserPassword)))
 
 	// 嵌入式前端静态资源
 	s.registerStaticRoutes(mux)

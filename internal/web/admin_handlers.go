@@ -31,6 +31,10 @@ type adminUpdateUserPayload struct {
 	MaxConcurrentSandboxes *int              `json:"max_concurrent_sandboxes"`
 }
 
+type adminResetPasswordPayload struct {
+	NewPassword string `json:"new_password"`
+}
+
 func (s *ConsoleServer) handleAdminListInvites(w http.ResponseWriter, r *http.Request) {
 	invites, err := s.repo.ListInviteCodes(r.Context())
 	if err != nil {
@@ -250,4 +254,57 @@ func (s *ConsoleServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"user": updated})
+}
+
+func (s *ConsoleServer) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Request) {
+	adminUser := currentUser(r.Context())
+	targetID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// 强制当前管理员修改自身密码时走验证旧密码通道，防止未锁屏会话被直接接管账号。
+	if targetID == adminUser.ID {
+		writeError(w, http.StatusBadRequest, "修改当前管理员自身密码请使用右上角「修改密码」并验证当前密码")
+		return
+	}
+
+	target, err := s.repo.GetUserByID(r.Context(), targetID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "目标用户不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "读取目标用户信息失败")
+		return
+	}
+
+	var req adminResetPasswordPayload
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validatePasswordLength(req.NewPassword); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	newHash, err := crypto.HashPassword(req.NewPassword)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "处理新密码失败")
+		return
+	}
+	if err := s.repo.UpdateUserPassword(r.Context(), target.ID, newHash); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "目标用户不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "重置用户密码失败")
+		return
+	}
+
+	// 重置密码后立即撤销对方所有现有 Web 会话，强制使用新密码重新登录。
+	_ = s.repo.DeleteUserWebSessions(r.Context(), target.ID)
+
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

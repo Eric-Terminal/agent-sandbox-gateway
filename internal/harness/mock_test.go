@@ -106,6 +106,9 @@ func (r *mockRepo) ListUsers(context.Context) ([]model.User, error) {
 func (r *mockRepo) UpdateUserStatusAndQuota(context.Context, int64, model.UserStatus, int) error {
 	return nil
 }
+func (r *mockRepo) UpdateUserPassword(context.Context, int64, string) error {
+	return nil
+}
 func (r *mockRepo) CreateWebSession(context.Context, string, int64, time.Time) error { return nil }
 func (r *mockRepo) GetUserByWebSession(context.Context, string, time.Time) (*model.User, error) {
 	return nil, store.ErrNotFound

@@ -250,6 +250,18 @@ func (m *mockRepo) UpdateUserStatusAndQuota(_ context.Context, userID int64, sta
 	return nil
 }
 
+func (m *mockRepo) UpdateUserPassword(_ context.Context, userID int64, passwordHash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[userID]
+	if !ok {
+		return store.ErrNotFound
+	}
+	u.PasswordHash = passwordHash
+	u.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
 func (m *mockRepo) CreateWebSession(_ context.Context, tokenHash string, userID int64, expiresAt time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

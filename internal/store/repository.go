@@ -31,6 +31,7 @@ type Repository interface {
 	CountUsers(ctx context.Context) (int, error)
 	ListUsers(ctx context.Context) ([]model.User, error)
 	UpdateUserStatusAndQuota(ctx context.Context, userID int64, status model.UserStatus, maxSandboxes int) error
+	UpdateUserPassword(ctx context.Context, userID int64, passwordHash string) error
 
 	// 注册激活码管理
 	CreateInviteCode(ctx context.Context, invite *model.InviteCode) (*model.InviteCode, error)

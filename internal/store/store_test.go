@@ -77,6 +77,18 @@ func TestUsersAndWebSessions(t *testing.T) {
 		t.Fatalf("期望更新不存在用户返回 ErrNotFound，实际: %v", err)
 	}
 
+	// 更新用户密码哈希
+	if err := st.UpdateUserPassword(ctx, bob.ID, "hash-bob-rotated"); err != nil {
+		t.Fatalf("更新用户密码失败: %v", err)
+	}
+	pwdBob, err := st.GetUserByID(ctx, bob.ID)
+	if err != nil || pwdBob.PasswordHash != "hash-bob-rotated" {
+		t.Fatalf("更新后的密码哈希不符合预期: %+v, err=%v", pwdBob, err)
+	}
+	if err := st.UpdateUserPassword(ctx, 99999, "hash-missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("期望更新不存在用户密码返回 ErrNotFound，实际: %v", err)
+	}
+
 	users, err := st.ListUsers(ctx)
 	if err != nil || len(users) != 2 || users[0].Username != "admin" || users[1].Username != "bob" {
 		t.Fatalf("用户列表异常: %+v, err=%v", users, err)

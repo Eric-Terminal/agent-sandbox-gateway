@@ -351,6 +351,42 @@
     showToast("已退出登录");
   }
 
+  function clearPasswordInputs() {
+    ["pwd-current", "pwd-new", "pwd-confirm"].forEach((id) => { $(id).value = ""; });
+  }
+
+  function openPasswordModal() {
+    hideError("password-form-error");
+    clearPasswordInputs();
+    openModal("modal-password");
+    $("pwd-current").focus();
+  }
+
+  async function handlePasswordSubmit(e) {
+    e.preventDefault();
+    hideError("password-form-error");
+    const currentPassword = $("pwd-current").value;
+    const newPassword = $("pwd-new").value;
+    const confirmPassword = $("pwd-confirm").value;
+    if (!currentPassword || !newPassword) return showError("password-form-error", "请填写当前密码和新密码");
+    if (newPassword.length < 8) return showError("password-form-error", "新密码长度至少需要 8 位");
+    if (newPassword !== confirmPassword) return showError("password-form-error", "两次输入的新密码不一致");
+    if (newPassword === currentPassword) return showError("password-form-error", "新密码不能与当前密码相同");
+
+    const btn = $("btn-submit-password");
+    btn.disabled = true;
+    try {
+      await apiRequest("POST", "/api/auth/password", { current_password: currentPassword, new_password: newPassword });
+      clearPasswordInputs();
+      closeAllModals();
+      showToast("登录密码已更新", "success");
+    } catch (err) {
+      showError("password-form-error", err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   // ===== 托管的原 API 与中转 API Key =====
   async function loadChannelsAndKeys() {
     try {
@@ -704,6 +740,8 @@
     $("auth-tab-login").addEventListener("click", () => switchAuthMode("login"));
     $("auth-tab-register").addEventListener("click", () => switchAuthMode("register"));
     $("auth-form").addEventListener("submit", handleAuthSubmit);
+    $("btn-change-password").addEventListener("click", openPasswordModal);
+    $("form-password").addEventListener("submit", handlePasswordSubmit);
     $("btn-logout").addEventListener("click", handleLogout);
 
     document.querySelectorAll(".nav-tab").forEach((btn) => {

@@ -20,6 +20,22 @@ type authCredentialsRequest struct {
 	InviteCode string `json:"invite_code"`
 }
 
+type changePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+func validatePasswordLength(password string) error {
+	if len(password) < 8 {
+		return errors.New("密码长度至少需要 8 位")
+	}
+	// bcrypt 仅处理前 72 字节，拒绝超长输入避免截断导致的前缀碰撞假象。
+	if len(password) > 72 {
+		return errors.New("密码长度不能超过 72 字节")
+	}
+	return nil
+}
+
 func (s *ConsoleServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	count, err := s.repo.CountUsers(r.Context())
 	if err != nil {
@@ -43,12 +59,8 @@ func (s *ConsoleServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "用户名需为 3~32 位字母、数字、下划线或连字符")
 		return
 	}
-	if len(req.Password) < 8 {
-		writeError(w, http.StatusBadRequest, "密码长度至少需要 8 位")
-		return
-	}
-	if len(req.Password) > 72 {
-		writeError(w, http.StatusBadRequest, "密码长度不能超过 72 字节")
+	if err := validatePasswordLength(req.Password); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -180,6 +192,61 @@ func (s *ConsoleServer) handleMe(w http.ResponseWriter, r *http.Request) {
 		"user":            user,
 		"public_base_url": s.resolvePublicBaseURL(r),
 	})
+}
+
+func (s *ConsoleServer) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	sessionUser := currentUser(r.Context())
+	var req changePasswordRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.CurrentPassword == "" {
+		writeError(w, http.StatusBadRequest, "请输入当前密码")
+		return
+	}
+	if err := validatePasswordLength(req.NewPassword); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	freshUser, err := s.repo.GetUserByID(r.Context(), sessionUser.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "登录状态已失效，请重新登录")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询账号信息失败")
+		return
+	}
+
+	if !crypto.CheckPassword(req.CurrentPassword, freshUser.PasswordHash) {
+		writeError(w, http.StatusBadRequest, "当前密码不正确")
+		return
+	}
+	if req.NewPassword == req.CurrentPassword {
+		writeError(w, http.StatusBadRequest, "新密码不能与当前密码相同")
+		return
+	}
+
+	newHash, err := crypto.HashPassword(req.NewPassword)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "处理新密码失败")
+		return
+	}
+	if err := s.repo.UpdateUserPassword(r.Context(), freshUser.ID, newHash); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存新密码失败")
+		return
+	}
+
+	// 改密后立即吊销该账号在所有设备上的旧会话，并为当前浏览器轮换新 Cookie。
+	_ = s.repo.DeleteUserWebSessions(r.Context(), freshUser.ID)
+	if err := s.createSessionAndSetCookie(w, r, freshUser.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "密码已更新，但刷新当前会话失败，请重新登录")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *ConsoleServer) createSessionAndSetCookie(w http.ResponseWriter, r *http.Request, userID int64) error {

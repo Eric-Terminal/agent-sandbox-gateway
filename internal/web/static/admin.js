@@ -206,6 +206,9 @@
           ? `<span>来源：<span class="code-chip">${c.escapeHTML(u.invite_code)}</span></span>`
           : `<span>来源：-</span>`);
 
+      const resetPwdBtn = isSelf
+        ? ""
+        : `<button type="button" class="btn btn-secondary btn-sm js-reset-user-pwd" data-id="${u.id}">重置密码</button>`;
       let statusBtn = "";
       if (u.status === "active") {
         statusBtn = isSelf
@@ -235,6 +238,7 @@
               <input type="number" min="1" max="100" value="${u.max_concurrent_sandboxes}" class="quota-input js-quota-val" data-id="${u.id}" />
             </label>
             <button type="button" class="btn btn-secondary btn-sm js-save-quota" data-id="${u.id}">保存</button>
+            ${resetPwdBtn}
             ${statusBtn}
           </div>
         </div>`;
@@ -259,6 +263,20 @@
         } finally {
           btn.disabled = false;
         }
+      });
+    });
+
+    container.querySelectorAll(".js-reset-user-pwd").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = Number(btn.dataset.id);
+        const target = users.find((u) => u.id === id);
+        if (!target) return;
+        c.hideError("reset-pwd-form-error");
+        $("reset-pwd-user-id").value = String(target.id);
+        $("reset-pwd-desc").textContent = `正在为账号「${target.username}」设置新密码。保存后，对方当前已登录的网页会话将立即退出。`;
+        $("reset-pwd-new").value = "";
+        c.openModal("modal-admin-reset-pwd");
+        $("reset-pwd-new").focus();
       });
     });
 
@@ -302,6 +320,35 @@
     if (usrEl) usrEl.innerHTML = "";
   }
 
+  async function handleAdminResetPwdSubmit(e) {
+    e.preventDefault();
+    const c = core();
+    if (!c) return;
+    c.hideError("reset-pwd-form-error");
+
+    const userID = Number($("reset-pwd-user-id").value);
+    const newPassword = $("reset-pwd-new").value;
+    if (!userID) return;
+    if (newPassword.length < 8) {
+      c.showError("reset-pwd-form-error", "新密码长度至少需要 8 位");
+      return;
+    }
+
+    const target = users.find((u) => u.id === userID);
+    const btn = $("btn-submit-reset-pwd");
+    btn.disabled = true;
+    try {
+      await c.apiRequest("POST", `/api/admin/users/${userID}/password`, { new_password: newPassword });
+      $("reset-pwd-new").value = "";
+      c.closeAllModals();
+      c.showToast(`已重置账号 ${target?.username || `#${userID}`} 的登录密码`, "success");
+    } catch (err) {
+      c.showError("reset-pwd-form-error", err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   function bindAdminEvents() {
     const refreshInvites = $("btn-refresh-invites");
     if (refreshInvites) refreshInvites.addEventListener("click", loadInvites);
@@ -311,6 +358,9 @@
 
     const inviteForm = $("form-create-invite");
     if (inviteForm) inviteForm.addEventListener("submit", handleCreateInviteSubmit);
+
+    const resetPwdForm = $("form-admin-reset-pwd");
+    if (resetPwdForm) resetPwdForm.addEventListener("submit", handleAdminResetPwdSubmit);
 
     const refreshUsers = $("btn-refresh-users");
     if (refreshUsers) refreshUsers.addEventListener("click", loadUsers);

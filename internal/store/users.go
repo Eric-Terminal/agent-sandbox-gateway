@@ -138,6 +138,26 @@ func (s *SQLiteStore) UpdateUserStatusAndQuota(
 	return nil
 }
 
+func (s *SQLiteStore) UpdateUserPassword(ctx context.Context, userID int64, passwordHash string) error {
+	nowNS := timeToUnixNano(time.Now().UTC())
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE users
+		SET password_hash = ?, updated_at = ?
+		WHERE id = ?
+	`, passwordHash, nowNS, userID)
+	if err != nil {
+		return fmt.Errorf("更新用户密码失败: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("读取密码更新影响行数失败: %w", err)
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *SQLiteStore) CreateWebSession(ctx context.Context, tokenHash string, userID int64, expiresAt time.Time) error {
 	nowNS := timeToUnixNano(time.Now().UTC())
 	_, err := s.db.ExecContext(ctx, `
