@@ -186,6 +186,45 @@
           </div>
           <div id="sandboxes-container" class="list-body"></div>
         </div>
+
+        <div class="panel-card">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title-row">
+                <h2>沙箱预设环境变量</h2>
+                <span id="sandbox-env-count" class="badge badge-neutral mono">0 / 64</span>
+              </div>
+              <p class="panel-sub">预设变量经 AES-256-GCM 加密保存，会在每次沙箱命令执行时自动注入进程环境，仅向模型提示变量名而不暴露明文值。</p>
+            </div>
+            <button type="button" id="btn-new-env" class="btn btn-primary btn-sm">添加变量</button>
+          </div>
+          <div id="sandbox-envs-container" class="list-body"></div>
+          <details class="env-ref-details">
+            <summary class="env-ref-summary">
+              <span>请求参数动态注入参考</span>
+              <span class="env-ref-hint">同名变量时请求级参数优先于面板预设</span>
+            </summary>
+            <div class="env-ref-body">
+              <div class="env-ref-grid">
+                <div class="env-ref-block">
+                  <div class="env-ref-label">方式一：API 请求 JSON 顶层字段 <code class="mono">sandbox_env</code></div>
+                  <pre class="code-block mono"><code>{
+  "model": "gpt-4.1",
+  "messages": [...],
+  "sandbox_env": {
+    "MY_KEY": "value"
+  }
+}</code></pre>
+                </div>
+                <div class="env-ref-block">
+                  <div class="env-ref-label">方式二：客户端自定义请求头 <code class="mono">X-Sandbox-Env</code></div>
+                  <pre class="code-block mono"><code>X-Sandbox-Env: {"MY_KEY": "value"}</code></pre>
+                  <p class="env-ref-note">仅对当前请求生效，不落盘；若与控制台预设同名，则本次执行以请求级参数为准。</p>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
       </section>
 
       <!-- 标签页 3：管理员用户审批 -->
@@ -298,6 +337,39 @@
     </div>
   </div>
 
+  <!-- 模态框：添加 / 更新沙箱环境变量 -->
+  <div id="modal-sandbox-env" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-env-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modal-env-title">添加环境变量</h3>
+        <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
+      </div>
+      <form id="form-sandbox-env" class="form-stack">
+        <div class="field">
+          <label for="env-key">变量名 (KEY)</label>
+          <input id="env-key" class="mono" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="例如：GITHUB_TOKEN" required />
+          <span id="env-key-hint" class="field-hint">须以字母或下划线开头，仅允许字母、数字与下划线（如 GITHUB_TOKEN）。</span>
+        </div>
+        <div class="field">
+          <label for="env-value">变量值</label>
+          <div class="input-with-action">
+            <input id="env-value" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="输入敏感凭证或配置值" />
+            <button type="button" id="btn-toggle-env-value" class="btn btn-secondary btn-sm input-action-btn" aria-pressed="false">显示</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="env-description">备注说明（可选）</label>
+          <input id="env-description" type="text" maxlength="256" placeholder="例如：GitHub 只读令牌" />
+        </div>
+        <p id="env-form-error" class="form-error hidden" role="alert"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost js-close-modal">取消</button>
+          <button type="submit" id="btn-save-env" class="btn btn-primary">保存变量</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- 模态框：危险操作二次确认 -->
   <div id="modal-confirm" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-confirm-title">
     <div class="modal-card">
@@ -317,5 +389,6 @@
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/envs.js"></script>
 </body>
 </html>

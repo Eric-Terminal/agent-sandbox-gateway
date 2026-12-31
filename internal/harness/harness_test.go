@@ -621,7 +621,7 @@ func TestArtifactsSecurityAndDynamicBaseURL(t *testing.T) {
 		t.Fatalf("动态推导 PublicBaseURL 失败，实际=%q", baseURL)
 	}
 
-	outJSON, _ := srv.executeBuiltinTool(context.Background(), info.ID, baseURL, model.ToolCall{
+	outJSON, _ := srv.executeBuiltinTool(context.Background(), info.ID, baseURL, nil, model.ToolCall{
 		ID:   "call_exp",
 		Type: "function",
 		Function: model.ToolFunctionCall{

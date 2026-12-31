@@ -136,6 +136,48 @@ cp config.example.json config.json
 
 ---
 
+## 沙箱环境变量注入（Web 面板 + 请求参数双入口）
+
+网关支持为用户沙箱动态注入业务环境变量（例如 `GITHUB_TOKEN`、`TAVILY_API_KEY`、数据库连接串等），并内置严格的安全边界：
+- **系统保留变量保护**：禁止覆盖 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、`PATH`、`HOME`、`LD_*`、`BASH_ENV` 等网络代理与动态链接器保护变量。
+- **动态进程级注入**：通过 Docker `Exec` 在每次命令执行时按需注入进程环境，长驻复用的沙箱容器无需重启即可立即感知更新，且不污染容器静态 `inspect` 元数据。
+- **对模型零明文暴露**：网关仅在注入的系统提示中告知模型**可用变量名称列表**（如 `GITHUB_TOKEN`），绝不将变量明文值拼入发往上游模型的 Prompt 中。
+
+### 1. Web 控制台持久化预设
+登录控制台后进入 **「沙箱环境」** 标签页，在 **「沙箱预设环境变量」** 卡片中添加键值对（经 `AES-256-GCM` 加密落盘，前端仅展示脱敏掩码）。
+
+### 2. API 请求参数或请求头动态注入（优先级高于控制台预设）
+
+- **方式 A：请求 JSON 顶层 `sandbox_env` 字段**（兼容 `/v1/chat/completions` 与 `/v1/responses`，转发上游前自动剥离不会触发上游参数校验报错）：
+  ```json
+  {
+    "model": "gpt-5",
+    "messages": [{"role": "user", "content": "用环境里的令牌拉取私有仓库列表"}],
+    "sandbox_env": {
+      "GITHUB_TOKEN": "ghp_example_token",
+      "TARGET_ENV": "staging"
+    }
+  }
+  ```
+- **方式 B：兼容 OpenAI Agents / Responses 风格的 `environment` 字段**：
+  ```json
+  {
+    "model": "gpt-5",
+    "input": "运行部署检查脚本",
+    "environment": {
+      "variables": {
+        "TARGET_ENV": "production"
+      }
+    }
+  }
+  ```
+- **方式 C：HTTP 自定义请求头 `X-Sandbox-Env`**（适合在 Cherry Studio、NextChat 等仅支持配置自定义请求头的 GUI 客户端中使用，支持直接传 JSON 或 Base64 编码 JSON）：
+  ```http
+  X-Sandbox-Env: {"GITHUB_TOKEN":"ghp_example_token"}
+  ```
+
+---
+
 ## 内置沙箱工具清单
 
 | 工具名称 | 功能说明 |

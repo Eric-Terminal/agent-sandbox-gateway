@@ -86,6 +86,10 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sandboxes", s.withActiveUser(s.handleListSandboxes))
 	mux.HandleFunc("POST /api/sandboxes/{id}/reset", s.withCSRF(s.withActiveUser(s.handleResetSandbox)))
 
+	mux.HandleFunc("GET /api/sandbox-envs", s.withActiveUser(s.handleListSandboxEnvs))
+	mux.HandleFunc("POST /api/sandbox-envs", s.withCSRF(s.withActiveUser(s.handleUpsertSandboxEnv)))
+	mux.HandleFunc("DELETE /api/sandbox-envs/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteSandboxEnv)))
+
 	// 管理员审批与配额接口
 	mux.HandleFunc("GET /api/admin/users", s.withAdmin(s.handleAdminListUsers))
 	mux.HandleFunc("PATCH /api/admin/users/{id}", s.withCSRF(s.withAdmin(s.handleAdminUpdateUser)))

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,8 @@ type mockRepo struct {
 	users        map[int64]model.User
 	channels     map[int64]model.UpstreamChannel
 	keysByHash   map[string]model.GatewayKey
+	sandboxEnvs  map[int64]map[string]model.SandboxEnvVar
+	nextEnvID    int64
 	trajectories map[string]model.TurnTrajectory
 	responses    map[string]model.ResponseRecord
 }
@@ -45,6 +48,7 @@ func newMockRepo() *mockRepo {
 		users:        make(map[int64]model.User),
 		channels:     make(map[int64]model.UpstreamChannel),
 		keysByHash:   make(map[string]model.GatewayKey),
+		sandboxEnvs:  make(map[int64]map[string]model.SandboxEnvVar),
 		trajectories: make(map[string]model.TurnTrajectory),
 		responses:    make(map[string]model.ResponseRecord),
 	}
@@ -117,6 +121,60 @@ func (r *mockRepo) LookupGatewayKey(_ context.Context, keyHash string) (*model.U
 	return &u, &ch, gk.ID, nil
 }
 
+func (r *mockRepo) UpsertUserSandboxEnv(_ context.Context, env *model.SandboxEnvVar) (*model.SandboxEnvVar, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sandboxEnvs[env.UserID] == nil {
+		r.sandboxEnvs[env.UserID] = make(map[string]model.SandboxEnvVar)
+	}
+	now := time.Now()
+	copied := *env
+	if existing, ok := r.sandboxEnvs[env.UserID][env.Key]; ok {
+		copied.ID = existing.ID
+		copied.CreatedAt = existing.CreatedAt
+		copied.UpdatedAt = now
+	} else {
+		r.nextEnvID++
+		copied.ID = r.nextEnvID
+		copied.CreatedAt = now
+		copied.UpdatedAt = now
+	}
+	r.sandboxEnvs[env.UserID][env.Key] = copied
+	return &copied, nil
+}
+
+func (r *mockRepo) ListUserSandboxEnvs(_ context.Context, userID int64) ([]model.SandboxEnvVar, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	userMap := r.sandboxEnvs[userID]
+	if len(userMap) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, 0, len(userMap))
+	for k := range userMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]model.SandboxEnvVar, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, userMap[k])
+	}
+	return out, nil
+}
+
+func (r *mockRepo) DeleteUserSandboxEnv(_ context.Context, userID, envID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	userMap := r.sandboxEnvs[userID]
+	for k, v := range userMap {
+		if v.ID == envID {
+			delete(userMap, k)
+			return nil
+		}
+	}
+	return store.ErrNotFound
+}
+
 func (r *mockRepo) UpsertSandbox(context.Context, *model.SandboxInfo) error { return nil }
 func (r *mockRepo) GetSandbox(context.Context, string) (*model.SandboxInfo, error) {
 	return nil, store.ErrNotFound
@@ -182,6 +240,7 @@ type mockSandboxManager struct {
 	sandboxes    map[string]*model.SandboxInfo
 	acquireCalls []string
 	execHistory  []string
+	execRequests []sandbox.ExecRequest
 }
 
 func newMockSandboxManager(t *testing.T) *mockSandboxManager {
@@ -227,6 +286,11 @@ func (m *mockSandboxManager) Exec(_ context.Context, sandboxID string, req sandb
 		return nil, sandbox.ErrSandboxNotFound
 	}
 	m.execHistory = append(m.execHistory, sandboxID+":"+req.Command)
+	reqCopy := req
+	if len(req.Env) > 0 {
+		reqCopy.Env = append([]string(nil), req.Env...)
+	}
+	m.execRequests = append(m.execRequests, reqCopy)
 	return &sandbox.ExecResult{
 		ExitCode:   0,
 		Stdout:     "执行结果: " + req.Command,

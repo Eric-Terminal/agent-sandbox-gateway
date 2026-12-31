@@ -392,7 +392,7 @@ func (m *DockerManager) Exec(ctx context.Context, sandboxID string, req ExecRequ
 		timeoutMS = m.maxTimeoutMS
 	}
 
-	res, err := m.docker.ExecCommand(ctx, info.ContainerID, req.Command, workDir, time.Duration(timeoutMS)*time.Millisecond, m.maxOutputBytes)
+	res, err := m.docker.ExecCommand(ctx, info.ContainerID, req.Command, workDir, req.Env, time.Duration(timeoutMS)*time.Millisecond, m.maxOutputBytes)
 	if err != nil {
 		return nil, err
 	}

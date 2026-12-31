@@ -59,6 +59,18 @@ type GatewayKey struct {
 	CreatedAt   time.Time  `json:"created_at"`
 }
 
+// SandboxEnvVar 表示用户在 Web 控制台预设的持久化沙箱环境变量（值经 AES-256-GCM 加密落盘，仅在沙箱命令执行时动态注入）。
+type SandboxEnvVar struct {
+	ID             int64     `json:"id"`
+	UserID         int64     `json:"user_id"`
+	Key            string    `json:"key"`
+	EncryptedValue string    `json:"-"`
+	MaskedValue    string    `json:"masked_value"`
+	Description    string    `json:"description"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
 // ResolvedAuth 表示请求通过网关 Bearer Key 鉴权并完成用户激活态校验后的上下文。
 type ResolvedAuth struct {
 	User                User

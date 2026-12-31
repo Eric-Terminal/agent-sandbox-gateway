@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -16,15 +17,17 @@ import (
 
 // mockRepo 提供线程安全的内存存储实现，用于隔离验证控制面业务逻辑与鉴权链路。
 type mockRepo struct {
-	mu         sync.Mutex
-	nextUserID int64
-	nextChanID int64
-	nextKeyID  int64
-	users      map[int64]*model.User
-	sessions   map[string]mockSession
-	channels   map[int64]*model.UpstreamChannel
-	keys       map[int64]*model.GatewayKey
-	sandboxes  map[string]*model.SandboxInfo
+	mu          sync.Mutex
+	nextUserID  int64
+	nextChanID  int64
+	nextKeyID   int64
+	nextEnvID   int64
+	users       map[int64]*model.User
+	sessions    map[string]mockSession
+	channels    map[int64]*model.UpstreamChannel
+	keys        map[int64]*model.GatewayKey
+	sandboxEnvs map[int64]*model.SandboxEnvVar
+	sandboxes   map[string]*model.SandboxInfo
 }
 
 type mockSession struct {
@@ -34,14 +37,16 @@ type mockSession struct {
 
 func newMockRepo() *mockRepo {
 	return &mockRepo{
-		nextUserID: 1,
-		nextChanID: 1,
-		nextKeyID:  1,
-		users:      make(map[int64]*model.User),
-		sessions:   make(map[string]mockSession),
-		channels:   make(map[int64]*model.UpstreamChannel),
-		keys:       make(map[int64]*model.GatewayKey),
-		sandboxes:  make(map[string]*model.SandboxInfo),
+		nextUserID:  1,
+		nextChanID:  1,
+		nextKeyID:   1,
+		nextEnvID:   1,
+		users:       make(map[int64]*model.User),
+		sessions:    make(map[string]mockSession),
+		channels:    make(map[int64]*model.UpstreamChannel),
+		keys:        make(map[int64]*model.GatewayKey),
+		sandboxEnvs: make(map[int64]*model.SandboxEnvVar),
+		sandboxes:   make(map[string]*model.SandboxInfo),
 	}
 }
 
@@ -264,6 +269,56 @@ func (m *mockRepo) DeleteGatewayKey(_ context.Context, userID, keyID int64) erro
 
 func (m *mockRepo) LookupGatewayKey(_ context.Context, _ string) (*model.User, *model.UpstreamChannel, int64, error) {
 	return nil, nil, 0, store.ErrNotFound
+}
+
+func (m *mockRepo) UpsertUserSandboxEnv(_ context.Context, env *model.SandboxEnvVar) (*model.SandboxEnvVar, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	for _, existing := range m.sandboxEnvs {
+		if existing.UserID == env.UserID && existing.Key == env.Key {
+			existing.EncryptedValue = env.EncryptedValue
+			existing.MaskedValue = env.MaskedValue
+			existing.Description = env.Description
+			existing.UpdatedAt = now
+			cp := *existing
+			return &cp, nil
+		}
+	}
+	cp := *env
+	cp.ID = m.nextEnvID
+	cp.CreatedAt = now
+	cp.UpdatedAt = now
+	m.nextEnvID++
+	m.sandboxEnvs[cp.ID] = &cp
+	out := cp
+	return &out, nil
+}
+
+func (m *mockRepo) ListUserSandboxEnvs(_ context.Context, userID int64) ([]model.SandboxEnvVar, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	res := make([]model.SandboxEnvVar, 0)
+	for _, item := range m.sandboxEnvs {
+		if item.UserID == userID {
+			res = append(res, *item)
+		}
+	}
+	sort.Slice(res, func(i, j int) bool {
+		return res[i].Key < res[j].Key
+	})
+	return res, nil
+}
+
+func (m *mockRepo) DeleteUserSandboxEnv(_ context.Context, userID, envID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.sandboxEnvs[envID]
+	if !ok || item.UserID != userID {
+		return store.ErrNotFound
+	}
+	delete(m.sandboxEnvs, envID)
+	return nil
 }
 func (m *mockRepo) UpsertSandbox(_ context.Context, _ *model.SandboxInfo) error           { return nil }
 func (m *mockRepo) GetSandbox(_ context.Context, _ string) (*model.SandboxInfo, error)    { return nil, store.ErrNotFound }

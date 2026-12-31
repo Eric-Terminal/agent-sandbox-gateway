@@ -124,6 +124,7 @@ type mockContainer struct {
 type mockExec struct {
 	ID       string
 	Cmd      []string
+	Env      []string
 	ExitCode int
 	Pid      int
 }
@@ -238,6 +239,7 @@ func newMockDockerServer(t *testing.T) (*httptest.Server, *mockDockerState) {
 		case r.Method == http.MethodPost && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/exec"):
 			var body struct {
 				Cmd []string `json:"Cmd"`
+				Env []string `json:"Env"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			st.nextExecSeq++
@@ -249,6 +251,7 @@ func newMockDockerServer(t *testing.T) (*httptest.Server, *mockDockerState) {
 			st.execs[eid] = &mockExec{
 				ID:       eid,
 				Cmd:      body.Cmd,
+				Env:      body.Env,
 				ExitCode: exitCode,
 				Pid:      2345,
 			}

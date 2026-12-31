@@ -81,7 +81,7 @@ func withCORS(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, X-Sandbox-ID, Accept")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, X-Sandbox-ID, X-Sandbox-Env, Accept")
 		w.Header().Set("Access-Control-Expose-Headers", "X-Sandbox-ID")
 		w.Header().Set("Access-Control-Max-Age", "86400")
 

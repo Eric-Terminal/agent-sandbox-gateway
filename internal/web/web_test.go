@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/config"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/crypto"
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/envutil"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
 )
 
@@ -412,5 +414,198 @@ func TestAuthRateLimitAndSecureCookie(t *testing.T) {
 	}
 	if !hit429 {
 		t.Fatalf("连续高频登录请求未触发 429 限流保护")
+	}
+}
+
+func TestSandboxEnvManagement(t *testing.T) {
+	env := newTestEnv(t)
+
+	// 注册第 1 个用户（自动成为 active 管理员）
+	regAdmin := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
+		"username": "env_admin",
+		"password": "AdminPassword123!",
+	}, nil, true)
+	if regAdmin.Code != http.StatusCreated {
+		t.Fatalf("注册首个用户失败: %d %s", regAdmin.Code, regAdmin.Body.String())
+	}
+	adminCookie := findSessionCookie(t, regAdmin)
+
+	// 注册第 2 个用户（默认 pending 未激活）
+	regPending := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
+		"username": "pending_bob",
+		"password": "BobPassword123!",
+	}, nil, true)
+	if regPending.Code != http.StatusCreated {
+		t.Fatalf("注册待审批用户失败: %d %s", regPending.Code, regPending.Body.String())
+	}
+	pendingCookie := findSessionCookie(t, regPending)
+
+	// 1. 未激活 (pending) 用户调用 POST/GET /api/sandbox-envs 均应返回 403
+	pendingPost := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
+		"key":         "GITHUB_TOKEN",
+		"value":       "ghp_secret_1234567890",
+		"description": "只读令牌",
+	}, pendingCookie, true)
+	if pendingPost.Code != http.StatusForbidden {
+		t.Fatalf("pending 用户添加环境变量应返回 403，实际 %d: %s", pendingPost.Code, pendingPost.Body.String())
+	}
+	pendingGet := env.doJSON(t, http.MethodGet, "/api/sandbox-envs", nil, pendingCookie, false)
+	if pendingGet.Code != http.StatusForbidden {
+		t.Fatalf("pending 用户查询环境变量应返回 403，实际 %d", pendingGet.Code)
+	}
+
+	// 缺少 CSRF 头写操作应返回 403
+	noCSRF := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
+		"key":   "GITHUB_TOKEN",
+		"value": "ghp_secret_1234567890",
+	}, adminCookie, false)
+	if noCSRF.Code != http.StatusForbidden {
+		t.Fatalf("缺少防 CSRF 请求头应返回 403，实际 %d", noCSRF.Code)
+	}
+
+	// 2. 已激活用户添加保留变量或非法键名应被 400 拦截
+	invalidKeys := []string{"HTTPS_PROXY", "http_proxy", "LD_PRELOAD", "PATH", "123-BAD", "BAD KEY", ""}
+	for _, badKey := range invalidKeys {
+		rr := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
+			"key":   badKey,
+			"value": "some-value",
+		}, adminCookie, true)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("非法或保留变量名 %q 应返回 400，实际 %d: %s", badKey, rr.Code, rr.Body.String())
+		}
+	}
+
+	// 3. 添加合法变量 GITHUB_TOKEN 成功，列表仅返回脱敏掩码且不含明文
+	firstVal := "ghp_first_secret_token_987654"
+	createRR := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
+		"key":         "  GITHUB_TOKEN  ",
+		"value":       firstVal,
+		"description": "GitHub 只读令牌",
+	}, adminCookie, true)
+	if createRR.Code != http.StatusCreated {
+		t.Fatalf("添加合法环境变量失败: %d %s", createRR.Code, createRR.Body.String())
+	}
+	if strings.Contains(createRR.Body.String(), firstVal) {
+		t.Fatalf("创建环境变量响应绝不能暴露明文值")
+	}
+
+	var createdResp struct {
+		Env sandboxEnvResponse `json:"env"`
+	}
+	if err := json.Unmarshal(createRR.Body.Bytes(), &createdResp); err != nil {
+		t.Fatalf("解析创建响应失败: %v", err)
+	}
+	if createdResp.Env.Key != "GITHUB_TOKEN" || createdResp.Env.MaskedValue != envutil.MaskValue(firstVal) {
+		t.Fatalf("创建响应字段不符合预期: %+v", createdResp.Env)
+	}
+
+	// 列表查询仅返回脱敏字段，绝不暴露明文或密文
+	listRR := env.doJSON(t, http.MethodGet, "/api/sandbox-envs", nil, adminCookie, false)
+	if listRR.Code != http.StatusOK {
+		t.Fatalf("查询环境变量列表失败: %d %s", listRR.Code, listRR.Body.String())
+	}
+	bodyStr := listRR.Body.String()
+	if strings.Contains(bodyStr, firstVal) || strings.Contains(bodyStr, "encrypted_value") || strings.Contains(bodyStr, "user_id") {
+		t.Fatalf("列表响应泄露了敏感或多余字段: %s", bodyStr)
+	}
+
+	var listResp struct {
+		Envs []sandboxEnvResponse `json:"envs"`
+	}
+	if err := json.Unmarshal(listRR.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("解析环境变量列表失败: %v", err)
+	}
+	if len(listResp.Envs) != 1 || listResp.Envs[0].MaskedValue != envutil.MaskValue(firstVal) {
+		t.Fatalf("环境变量列表内容异常: %+v", listResp.Envs)
+	}
+
+	// 校验底层密文确实由 AES-256-GCM 加密落盘且可正确还原
+	stored, err := env.repo.ListUserSandboxEnvs(context.Background(), 1)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("读取仓储持久化变量失败: err=%v len=%d", err, len(stored))
+	}
+	plainDecrypted, err := env.vault.DecryptString(stored[0].EncryptedValue)
+	if err != nil || plainDecrypted != firstVal {
+		t.Fatalf("解密落盘环境变量失败: err=%v got=%q", err, plainDecrypted)
+	}
+
+	// 4. 再次 POST 同名 GITHUB_TOKEN 幂等覆盖更新
+	updatedVal := "ghp_rotated_token_xyz99"
+	updateRR := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
+		"key":         "GITHUB_TOKEN",
+		"value":       updatedVal,
+		"description": "轮换后的 GitHub 令牌",
+	}, adminCookie, true)
+	if updateRR.Code != http.StatusOK {
+		t.Fatalf("覆盖更新同名环境变量期望 200，实际 %d: %s", updateRR.Code, updateRR.Body.String())
+	}
+	if strings.Contains(updateRR.Body.String(), updatedVal) {
+		t.Fatalf("更新环境变量响应绝不能暴露明文值")
+	}
+
+	var updatedResp struct {
+		Env sandboxEnvResponse `json:"env"`
+	}
+	if err := json.Unmarshal(updateRR.Body.Bytes(), &updatedResp); err != nil {
+		t.Fatalf("解析更新响应失败: %v", err)
+	}
+	if updatedResp.Env.ID != createdResp.Env.ID || updatedResp.Env.MaskedValue != envutil.MaskValue(updatedVal) || updatedResp.Env.Description != "轮换后的 GitHub 令牌" {
+		t.Fatalf("幂等覆盖结果不符合预期: %+v", updatedResp.Env)
+	}
+
+	storedAfter, _ := env.repo.ListUserSandboxEnvs(context.Background(), 1)
+	if len(storedAfter) != 1 {
+		t.Fatalf("同名覆盖后变量总数应仍为 1，实际 %d", len(storedAfter))
+	}
+	if dec, err := env.vault.DecryptString(storedAfter[0].EncryptedValue); err != nil || dec != updatedVal {
+		t.Fatalf("覆盖后解密值不匹配: err=%v got=%q", err, dec)
+	}
+
+	// 5. 数量上限校验：填满上限后禁止新增，但允许覆盖已有键
+	for i := 1; i < envutil.MaxEnvVarsPerSandbox; i++ {
+		rr := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
+			"key":   fmt.Sprintf("EXTRA_VAR_%02d", i),
+			"value": "val",
+		}, adminCookie, true)
+		if rr.Code != http.StatusCreated {
+			t.Fatalf("写入第 %d 个变量失败: %d %s", i+1, rr.Code, rr.Body.String())
+		}
+	}
+	overflowRR := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
+		"key":   "OVERFLOW_KEY",
+		"value": "val",
+	}, adminCookie, true)
+	if overflowRR.Code != http.StatusBadRequest {
+		t.Fatalf("超出上限新增变量应返回 400，实际 %d: %s", overflowRR.Code, overflowRR.Body.String())
+	}
+	overwriteAtMaxRR := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
+		"key":         "GITHUB_TOKEN",
+		"value":       "ghp_still_updatable_1234",
+		"description": "满配额时仍可覆盖更新",
+	}, adminCookie, true)
+	if overwriteAtMaxRR.Code != http.StatusOK {
+		t.Fatalf("满配额时覆盖已有变量应返回 200，实际 %d: %s", overwriteAtMaxRR.Code, overwriteAtMaxRR.Body.String())
+	}
+
+	// 6. 删除不存在的环境变量返回 404，删除本人 GITHUB_TOKEN 成功移除
+	notFoundDel := env.doJSON(t, http.MethodDelete, "/api/sandbox-envs/99999", nil, adminCookie, true)
+	if notFoundDel.Code != http.StatusNotFound {
+		t.Fatalf("删除不存在的环境变量应返回 404，实际 %d", notFoundDel.Code)
+	}
+
+	delRR := env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/sandbox-envs/%d", createdResp.Env.ID), nil, adminCookie, true)
+	if delRR.Code != http.StatusOK {
+		t.Fatalf("删除环境变量失败: %d %s", delRR.Code, delRR.Body.String())
+	}
+	delAgainRR := env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/sandbox-envs/%d", createdResp.Env.ID), nil, adminCookie, true)
+	if delAgainRR.Code != http.StatusNotFound {
+		t.Fatalf("重复删除已移除的环境变量应返回 404，实际 %d", delAgainRR.Code)
+	}
+
+	// 验证新增的前端模块化脚本可被嵌入并正常访问
+	jsRR := httptest.NewRecorder()
+	env.mux.ServeHTTP(jsRR, httptest.NewRequest(http.MethodGet, "/static/envs.js", nil))
+	if jsRR.Code != http.StatusOK {
+		t.Fatalf("静态脚本 /static/envs.js 返回状态码异常: %d", jsRR.Code)
 	}
 }

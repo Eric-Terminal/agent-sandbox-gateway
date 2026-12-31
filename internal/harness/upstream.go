@@ -76,9 +76,9 @@ func buildUpstreamPayload(
 ) ([]byte, error) {
 	payload := make(map[string]any, len(baseRaw)+4)
 	for k, v := range baseRaw {
-		// 由网关统一控制的字段在下方覆盖
+		// 由网关统一控制的字段以及网关私有扩展字段（sandbox_env、environment）严禁透传给上游大模型接口
 		switch k {
-		case "model", "messages", "tools", "stream":
+		case "model", "messages", "tools", "stream", "sandbox_env", "environment":
 			continue
 		default:
 			payload[k] = v

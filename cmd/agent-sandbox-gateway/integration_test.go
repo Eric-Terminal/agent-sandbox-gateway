@@ -92,6 +92,14 @@ func TestFullStackEndToEnd(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"Id":%q,"Name":"/asg","State":{"Running":true,"Paused":false,"Pid":1234},"NetworkSettings":{"Networks":{"sandbox_net":{"IPAddress":"172.28.0.10"}}}}`, cid)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/exec"):
 			cid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/"), "/exec")
+			var execBody struct {
+				Env []string `json:"Env"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&execBody)
+			wantEnv := "DEPLOY_STAGE=prod|REQ_TRACE_ID=trace_007|WEB_API_TOKEN=web_secret_999"
+			if gotEnv := strings.Join(execBody.Env, "|"); gotEnv != wantEnv {
+				t.Errorf("Docker Exec 动态环境变量合并结果不符: got=%q want=%q", gotEnv, wantEnv)
+			}
 			dockerMu.Lock()
 			ws := createdBinds[cid]
 			dockerMu.Unlock()
@@ -130,11 +138,21 @@ func TestFullStackEndToEnd(t *testing.T) {
 			http.Error(w, "upstream unauthorized", http.StatusUnauthorized)
 			return
 		}
+		rawReqBody, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(rawReqBody), `"sandbox_env"`) {
+			t.Errorf("严重漏洞：网关私有的 sandbox_env 字段泄漏到了上游大模型请求体中")
+		}
+		if strings.Contains(string(rawReqBody), "web_secret_999") || strings.Contains(string(rawReqBody), "trace_007") {
+			t.Errorf("严重安全漏洞：沙箱环境变量的明文值泄漏到了发往上游大模型的上下文中！")
+		}
+		if !strings.Contains(string(rawReqBody), "WEB_API_TOKEN") {
+			t.Errorf("上游大模型系统提示词未包含控制台预设环境变量名 WEB_API_TOKEN")
+		}
 		var req struct {
 			Messages []model.ChatMessage `json:"messages"`
 			Stream   bool                `json:"stream"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.Unmarshal(rawReqBody, &req)
 
 		upMu.Lock()
 		upstreamCallStep++
@@ -143,6 +161,13 @@ func TestFullStackEndToEnd(t *testing.T) {
 			turn2Received = req.Messages
 		}
 		upMu.Unlock()
+
+		if step <= 3 && !strings.Contains(string(rawReqBody), "REQ_TRACE_ID") {
+			t.Errorf("Turn 1 上游系统提示词未包含请求级环境变量名 REQ_TRACE_ID")
+		}
+		if step == 4 && strings.Contains(string(rawReqBody), "REQ_TRACE_ID") {
+			t.Errorf("Turn 2 未传请求级环境变量 REQ_TRACE_ID，不应跨请求残留")
+		}
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
@@ -344,12 +369,36 @@ func TestFullStackEndToEnd(t *testing.T) {
 		t.Fatalf("未拿到一次性明文 ek_ 密钥: %s", string(keyRaw))
 	}
 
-	// Step F: 第 1 轮流式调用 /v1/chat/completions
+	// Step E.2: 朋友在 Web 控制台预设两个持久化沙箱环境变量（验证加密落盘与请求级覆盖）
+	envResp1, envRaw1 := jsonReq(http.MethodPost, "/api/sandbox-envs", friendCookie, map[string]string{
+		"key":         "WEB_API_TOKEN",
+		"value":       "web_secret_999",
+		"description": "Web 控制台持久化令牌",
+	})
+	if envResp1.StatusCode != http.StatusCreated && envResp1.StatusCode != http.StatusOK {
+		t.Fatalf("保存 WEB_API_TOKEN 失败: status=%d body=%s", envResp1.StatusCode, string(envRaw1))
+	}
+	if strings.Contains(string(envRaw1), "web_secret_999") {
+		t.Fatalf("控制台 API 响应泄漏了环境变量明文: %s", string(envRaw1))
+	}
+	envResp2, _ := jsonReq(http.MethodPost, "/api/sandbox-envs", friendCookie, map[string]string{
+		"key":   "DEPLOY_STAGE",
+		"value": "dev",
+	})
+	if envResp2.StatusCode != http.StatusCreated && envResp2.StatusCode != http.StatusOK {
+		t.Fatalf("保存 DEPLOY_STAGE 失败: status=%d", envResp2.StatusCode)
+	}
+
+	// Step F: 第 1 轮流式调用 /v1/chat/completions（同时通过请求参数 sandbox_env 覆盖 DEPLOY_STAGE 并追加 REQ_TRACE_ID）
 	turn1Payload, _ := json.Marshal(map[string]any{
 		"model":  "gpt-5",
 		"stream": true,
 		"messages": []map[string]string{
 			{"role": "user", "content": "帮我在沙箱跑个命令并把 result.txt 导出给我"},
+		},
+		"sandbox_env": map[string]string{
+			"DEPLOY_STAGE": "prod",
+			"REQ_TRACE_ID": "trace_007",
 		},
 	})
 	req1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, gw.URL+"/v1/chat/completions", bytes.NewReader(turn1Payload))

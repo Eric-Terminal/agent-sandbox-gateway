@@ -130,6 +130,20 @@ func (s *SQLiteStore) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_gateway_keys_user_id ON gateway_keys(user_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_keys_channel_id ON gateway_keys(channel_id);`,
 
+		`CREATE TABLE IF NOT EXISTS user_sandbox_envs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL,
+			env_key TEXT NOT NULL,
+			encrypted_value TEXT NOT NULL,
+			masked_value TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			UNIQUE(user_id, env_key),
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_user_sandbox_envs_user_id ON user_sandbox_envs(user_id);`,
+
 		`CREATE TABLE IF NOT EXISTS sandboxes (
 			id TEXT PRIMARY KEY,
 			user_id INTEGER NOT NULL,

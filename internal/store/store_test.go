@@ -392,3 +392,126 @@ func TestSandboxesTrajectoriesAndResponses(t *testing.T) {
 		t.Fatalf("期望跨用户查询 ResponseRecord 返回 ErrNotFound，实际: %v", err)
 	}
 }
+
+func TestUserSandboxEnvsUpsertIsolationAndCascadeDelete(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+
+	alice, err := st.CreateUser(ctx, "alice_env", "h1", model.RoleUser, model.StatusActive, 3)
+	if err != nil {
+		t.Fatalf("创建 alice 失败: %v", err)
+	}
+	bob, err := st.CreateUser(ctx, "bob_env", "h2", model.RoleUser, model.StatusActive, 3)
+	if err != nil {
+		t.Fatalf("创建 bob 失败: %v", err)
+	}
+
+	// 不存在的用户外键必须拒绝并返回 ErrNotFound
+	if _, err := st.UpsertUserSandboxEnv(ctx, &model.SandboxEnvVar{
+		UserID:         999999,
+		Key:            "GHOST_KEY",
+		EncryptedValue: "cipher",
+		MaskedValue:    "••••••",
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("期望不存在用户写入环境变量返回 ErrNotFound，实际: %v", err)
+	}
+
+	// 插入多个环境变量并验证按 env_key ASC 排序返回
+	envZ, err := st.UpsertUserSandboxEnv(ctx, &model.SandboxEnvVar{
+		UserID:         alice.ID,
+		Key:            "Z_TOKEN",
+		EncryptedValue: "cipher-z-v1",
+		MaskedValue:    "zz••••11",
+		Description:    "第三方令牌",
+	})
+	if err != nil {
+		t.Fatalf("插入 Z_TOKEN 失败: %v", err)
+	}
+	if envZ.ID <= 0 || envZ.CreatedAt.IsZero() || envZ.UpdatedAt.IsZero() {
+		t.Fatalf("期望返回完整 ID 与时间戳，实际: %+v", envZ)
+	}
+
+	envA, err := st.UpsertUserSandboxEnv(ctx, &model.SandboxEnvVar{
+		UserID:         alice.ID,
+		Key:            "A_API_KEY",
+		EncryptedValue: "cipher-a-v1",
+		MaskedValue:    "aa••••11",
+		Description:    "初始说明",
+	})
+	if err != nil {
+		t.Fatalf("插入 A_API_KEY 失败: %v", err)
+	}
+
+	// 幂等覆盖更新：保留原 ID 与 CreatedAt，覆盖密文、掩码、说明及 UpdatedAt
+	time.Sleep(2 * time.Millisecond)
+	envAUpdated, err := st.UpsertUserSandboxEnv(ctx, &model.SandboxEnvVar{
+		UserID:         alice.ID,
+		Key:            "A_API_KEY",
+		EncryptedValue: "cipher-a-v2",
+		MaskedValue:    "aa••••22",
+		Description:    "更新后的说明",
+	})
+	if err != nil {
+		t.Fatalf("幂等覆盖 A_API_KEY 失败: %v", err)
+	}
+	if envAUpdated.ID != envA.ID {
+		t.Fatalf("覆盖更新不应改变记录 ID: 原=%d 新=%d", envA.ID, envAUpdated.ID)
+	}
+	if !envAUpdated.CreatedAt.Equal(envA.CreatedAt) {
+		t.Fatalf("覆盖更新应保留原 CreatedAt: 原=%v 新=%v", envA.CreatedAt, envAUpdated.CreatedAt)
+	}
+	if !envAUpdated.UpdatedAt.After(envA.UpdatedAt) {
+		t.Fatalf("覆盖更新应推进 UpdatedAt: 原=%v 新=%v", envA.UpdatedAt, envAUpdated.UpdatedAt)
+	}
+	if envAUpdated.EncryptedValue != "cipher-a-v2" || envAUpdated.MaskedValue != "aa••••22" || envAUpdated.Description != "更新后的说明" {
+		t.Fatalf("覆盖更新后的字段内容不符: %+v", envAUpdated)
+	}
+
+	aliceList, err := st.ListUserSandboxEnvs(ctx, alice.ID)
+	if err != nil {
+		t.Fatalf("列出 alice 环境变量失败: %v", err)
+	}
+	if len(aliceList) != 2 || aliceList[0].Key != "A_API_KEY" || aliceList[1].Key != "Z_TOKEN" {
+		t.Fatalf("期望按 env_key ASC 返回 2 条记录，实际: %+v", aliceList)
+	}
+
+	// 跨用户隔离：bob 同名变量互不干扰，且无法删除 alice 的记录
+	bobEnv, err := st.UpsertUserSandboxEnv(ctx, &model.SandboxEnvVar{
+		UserID:         bob.ID,
+		Key:            "A_API_KEY",
+		EncryptedValue: "cipher-bob",
+		MaskedValue:    "bb••••99",
+		Description:    "bob 专属",
+	})
+	if err != nil {
+		t.Fatalf("bob 插入同名环境变量失败: %v", err)
+	}
+	if bobEnv.ID == envA.ID {
+		t.Fatalf("不同用户的同名环境变量必须独立存储")
+	}
+
+	if err := st.DeleteUserSandboxEnv(ctx, bob.ID, envA.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("期望跨用户越权删除返回 ErrNotFound，实际: %v", err)
+	}
+
+	// 本人正常删除及重复删除返回 ErrNotFound
+	if err := st.DeleteUserSandboxEnv(ctx, alice.ID, envZ.ID); err != nil {
+		t.Fatalf("alice 删除 Z_TOKEN 失败: %v", err)
+	}
+	if err := st.DeleteUserSandboxEnv(ctx, alice.ID, envZ.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("期望重复删除返回 ErrNotFound，实际: %v", err)
+	}
+
+	// 删除用户时通过 ON DELETE CASCADE 级联清理该用户环境变量，不影响其他用户
+	if _, err := st.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, alice.ID); err != nil {
+		t.Fatalf("删除用户 alice 失败: %v", err)
+	}
+	aliceAfter, err := st.ListUserSandboxEnvs(ctx, alice.ID)
+	if err != nil || len(aliceAfter) != 0 {
+		t.Fatalf("期望删除用户后其环境变量被级联清空，实际: %+v, err=%v", aliceAfter, err)
+	}
+	bobAfter, err := st.ListUserSandboxEnvs(ctx, bob.ID)
+	if err != nil || len(bobAfter) != 1 || bobAfter[0].ID != bobEnv.ID {
+		t.Fatalf("删除 alice 不应影响 bob 的环境变量，实际: %+v, err=%v", bobAfter, err)
+	}
+}

@@ -14,11 +14,13 @@ var (
 	ErrPathEscape      = errors.New("禁止访问工作区 (/workspace) 以外的路径")
 )
 
-// ExecRequest 描述在沙箱 /workspace 内执行单条命令的参数。
+// ExecRequest 描述在沙箱 /workspace 内执行单条命令的参数及当次动态注入的环境变量。
 type ExecRequest struct {
 	Command   string
 	WorkDir   string
 	TimeoutMS int
+	// Env 为形如 "KEY=VALUE" 的自定义环境变量切片，通过 Docker Exec 动态注入当次命令进程，不影响容器静态元数据且实时响应覆盖。
+	Env []string
 }
 
 // ExecResult 包含命令退出码、截断保护后的标准输出/错误及耗时。

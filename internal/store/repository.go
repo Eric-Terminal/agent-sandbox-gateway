@@ -46,6 +46,11 @@ type Repository interface {
 	// LookupGatewayKey 通过 ek_ Key 的 SHA-256 哈希一次性联表查出所属 User 与 UpstreamChannel，并异步/顺带刷新 last_used_at。
 	LookupGatewayKey(ctx context.Context, keyHash string) (*model.User, *model.UpstreamChannel, int64, error)
 
+	// 用户级持久化沙箱环境变量管理（按 (user_id, key) 唯一索引幂等创建或覆盖更新）
+	UpsertUserSandboxEnv(ctx context.Context, env *model.SandboxEnvVar) (*model.SandboxEnvVar, error)
+	ListUserSandboxEnvs(ctx context.Context, userID int64) ([]model.SandboxEnvVar, error)
+	DeleteUserSandboxEnv(ctx context.Context, userID, envID int64) error
+
 	// 沙箱账本持久化
 	UpsertSandbox(ctx context.Context, info *model.SandboxInfo) error
 	GetSandbox(ctx context.Context, sandboxID string) (*model.SandboxInfo, error)

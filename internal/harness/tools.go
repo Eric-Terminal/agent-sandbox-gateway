@@ -22,7 +22,10 @@ const (
 	ToolSandboxExportFile = "sandbox_export_file"
 )
 
-const sandboxPromptMarker = "[沙箱运行环境]"
+const (
+	sandboxPromptMarker    = "[沙箱运行环境]"
+	sandboxEnvPromptMarker = "当前沙箱已注入以下可用环境变量"
+)
 
 const sandboxSystemPrompt = `[沙箱运行环境]
 你拥有一个持久化的独立 Linux 工作区 (/workspace) 及 5 个内置工具（sandbox_bash、sandbox_apply_patch、sandbox_read_file、sandbox_write_file、sandbox_export_file）。
@@ -130,6 +133,10 @@ func MergeToolDefinitions(clientTools []model.ToolDefinition) []model.ToolDefini
 	merged := make([]model.ToolDefinition, 0, len(clientTools)+5)
 
 	for _, t := range clientTools {
+		// 跳过客户端声明的 OpenAI 风格内置 shell 工具（其环境变量已由网关提取消费，避免原样发给不支持该类型的上游模型）
+		if strings.EqualFold(strings.TrimSpace(t.Type), "shell") {
+			continue
+		}
 		name := extractToolName(t)
 		if name != "" {
 			if IsBuiltinTool(name) {
@@ -165,24 +172,43 @@ func extractToolName(t model.ToolDefinition) string {
 	return ""
 }
 
-// InjectSandboxSystemPrompt 在不破坏客户端原有 system/developer 提示的前提下，安全附加极简沙箱环境说明。
-func InjectSandboxSystemPrompt(msgs []model.ChatMessage) []model.ChatMessage {
+// buildSandboxEnvHint 构造仅包含变量名的安全提示句（严禁拼入任何明文值）。
+func buildSandboxEnvHint(envKeys []string) string {
+	return sandboxEnvPromptMarker + "（仅列出变量名，可在命令或脚本中直接通过环境变量读取）：" + strings.Join(envKeys, ", ")
+}
+
+// buildSandboxSystemPrompt 组装沙箱运行环境说明，并在存在可用环境变量时仅追加变量名列表。
+func buildSandboxSystemPrompt(envKeys []string) string {
+	if len(envKeys) == 0 {
+		return sandboxSystemPrompt
+	}
+	return sandboxSystemPrompt + "\n" + buildSandboxEnvHint(envKeys)
+}
+
+// InjectSandboxSystemPrompt 在不破坏客户端原有 system/developer 提示的前提下，安全附加极简沙箱环境说明；
+// 若提供了已注入的环境变量名列表，仅向大模型提示变量名，绝不暴露任何明文值。
+func InjectSandboxSystemPrompt(msgs []model.ChatMessage, envKeys ...string) []model.ChatMessage {
 	out := make([]model.ChatMessage, len(msgs))
 	copy(out, msgs)
 
+	prompt := buildSandboxSystemPrompt(envKeys)
 	for i := range out {
 		if out[i].Role == "system" || out[i].Role == "developer" {
-			if strings.Contains(extractCanonicalText(out[i].Content), sandboxPromptMarker) {
+			existing := extractCanonicalText(out[i].Content)
+			if strings.Contains(existing, sandboxPromptMarker) {
+				if len(envKeys) > 0 && !strings.Contains(existing, sandboxEnvPromptMarker) {
+					out[i].Content = appendTextToRawContent(out[i].Content, "\n"+buildSandboxEnvHint(envKeys))
+				}
 				return out
 			}
-			out[i].Content = appendTextToRawContent(out[i].Content, "\n\n"+sandboxSystemPrompt)
+			out[i].Content = appendTextToRawContent(out[i].Content, "\n\n"+prompt)
 			return out
 		}
 	}
 
 	sysMsg := model.ChatMessage{
 		Role:    "system",
-		Content: mustJSONString(sandboxSystemPrompt),
+		Content: mustJSONString(prompt),
 	}
 	return append([]model.ChatMessage{sysMsg}, out...)
 }
@@ -215,7 +241,7 @@ func mustJSONString(s string) json.RawMessage {
 }
 
 // executeBuiltinTool 在指定沙箱内分发执行单个内置工具，返回喂给模型的工具输出以及给用户直播的简短摘要。
-func (s *Server) executeBuiltinTool(ctx context.Context, sandboxID string, publicBaseURL string, tc model.ToolCall) (output string, summary string) {
+func (s *Server) executeBuiltinTool(ctx context.Context, sandboxID string, publicBaseURL string, sandboxEnv []string, tc model.ToolCall) (output string, summary string) {
 	rawArgs := strings.TrimSpace(tc.Function.Arguments)
 	if rawArgs == "" {
 		rawArgs = "{}"
@@ -245,6 +271,7 @@ func (s *Server) executeBuiltinTool(ctx context.Context, sandboxID string, publi
 			Command:   args.Command,
 			WorkDir:   args.WorkDir,
 			TimeoutMS: timeoutMS,
+			Env:       sandboxEnv,
 		})
 		if err != nil {
 			return toolErrorJSON("执行命令失败: " + err.Error()), "执行出错"

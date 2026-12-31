@@ -75,6 +75,10 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid_json", "请求体 JSON 格式错误: "+err.Error())
 		return
 	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(rawBody, &rawMap); err != nil {
+		rawMap = make(map[string]json.RawMessage)
+	}
 
 	if strings.TrimSpace(req.Model) == "" {
 		req.Model = strings.TrimSpace(auth.Channel.DefaultModel)
@@ -87,6 +91,12 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	inputMsgs, err := parseResponsesInput(req.Input)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid_input", err.Error())
+		return
+	}
+
+	resolvedEnv, envErr := s.resolveRequestSandboxEnv(r.Context(), auth.User.ID, r, rawMap)
+	if envErr != nil {
+		writeOpenAIError(w, envErr.Status, envErr.Type, envErr.Code, envErr.Message)
 		return
 	}
 
@@ -114,7 +124,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		historyMsgs = prependInstructions(historyMsgs, strings.TrimSpace(req.Instructions))
 	}
 
-	upstreamMsgs := InjectSandboxSystemPrompt(historyMsgs)
+	upstreamMsgs := InjectSandboxSystemPrompt(historyMsgs, resolvedEnv.SortedKeys...)
 	clientTools := parseResponsesTools(req.Tools)
 	mergedTools := MergeToolDefinitions(clientTools)
 
@@ -136,10 +146,10 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	respID := "resp_" + randomHex(12)
 
 	if req.Stream {
-		s.serveResponsesStream(w, r, auth, req, respID, rawExtra, historyMsgs, upstreamMsgs, mergedTools, preferredSandboxID, shouldStore)
+		s.serveResponsesStream(w, r, auth, req, respID, rawExtra, historyMsgs, upstreamMsgs, mergedTools, preferredSandboxID, resolvedEnv.EnvPairs, shouldStore)
 		return
 	}
-	s.serveResponsesNonStream(w, r, auth, req, respID, rawExtra, historyMsgs, upstreamMsgs, mergedTools, preferredSandboxID, shouldStore)
+	s.serveResponsesNonStream(w, r, auth, req, respID, rawExtra, historyMsgs, upstreamMsgs, mergedTools, preferredSandboxID, resolvedEnv.EnvPairs, shouldStore)
 }
 
 func (s *Server) serveResponsesNonStream(
@@ -153,6 +163,7 @@ func (s *Server) serveResponsesNonStream(
 	upstreamMsgs []model.ChatMessage,
 	mergedTools []model.ToolDefinition,
 	preferredSandboxID string,
+	sandboxEnv []string,
 	shouldStore bool,
 ) {
 	ctx := r.Context()
@@ -243,7 +254,7 @@ func (s *Server) serveResponsesNonStream(
 		historyMsgs = append(historyMsgs, assistantMsg)
 
 		for _, tc := range builtinCalls {
-			toolOutput, _ := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, tc)
+			toolOutput, _ := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, sandboxEnv, tc)
 			toolMsg := model.ChatMessage{
 				Role:       "tool",
 				ToolCallID: tc.ID,
@@ -301,6 +312,7 @@ func (s *Server) serveResponsesStream(
 	upstreamMsgs []model.ChatMessage,
 	mergedTools []model.ToolDefinition,
 	preferredSandboxID string,
+	sandboxEnv []string,
 	shouldStore bool,
 ) {
 	ctx := r.Context()
@@ -445,7 +457,7 @@ func (s *Server) serveResponsesStream(
 				"type":  "response.reasoning_summary_text.delta",
 				"delta": fmt.Sprintf("\n> 🛠️ 执行 %s ...\n", tc.Function.Name),
 			})
-			toolOutput, summary := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, tc)
+			toolOutput, summary := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, sandboxEnv, tc)
 			_ = sw.WriteNamedEvent("response.reasoning_summary_text.delta", map[string]any{
 				"type":  "response.reasoning_summary_text.delta",
 				"delta": fmt.Sprintf("> ✅ %s：%s\n", tc.Function.Name, summary),

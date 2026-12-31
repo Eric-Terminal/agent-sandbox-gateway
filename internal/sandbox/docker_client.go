@@ -15,6 +15,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/envutil"
 )
 
 // DockerClient 封装基于 Unix Domain Socket 或自定义 HTTP 端点的 Docker Engine REST API 调用。
@@ -324,7 +326,7 @@ func (c *DockerClient) InspectContainer(ctx context.Context, containerID, networ
 }
 
 // ExecCommand 在目标容器内执行命令，按 Docker Multiplexed Stream 协议分离 stdout/stderr，并执行超时强杀与头尾截断保护。
-func (c *DockerClient) ExecCommand(ctx context.Context, containerID, cmd, workDir string, timeout time.Duration, maxOutputBytes int) (*ExecResult, error) {
+func (c *DockerClient) ExecCommand(ctx context.Context, containerID, cmd, workDir string, env []string, timeout time.Duration, maxOutputBytes int) (*ExecResult, error) {
 	if workDir == "" {
 		workDir = "/workspace"
 	}
@@ -334,16 +336,39 @@ func (c *DockerClient) ExecCommand(ctx context.Context, containerID, cmd, workDi
 	if maxOutputBytes <= 0 {
 		maxOutputBytes = 32 * 1024
 	}
+	safeEnv := sanitizeExecEnv(env)
 
-	res, bashMissing, err := c.runExecOnce(ctx, containerID, []string{"/bin/bash", "-lc", cmd}, workDir, timeout, maxOutputBytes)
+	res, bashMissing, err := c.runExecOnce(ctx, containerID, []string{"/bin/bash", "-lc", cmd}, workDir, safeEnv, timeout, maxOutputBytes)
 	if err == nil && bashMissing {
 		// 极简镜像不含 /bin/bash 时自动降级使用 /bin/sh -lc
-		res, _, err = c.runExecOnce(ctx, containerID, []string{"/bin/sh", "-lc", cmd}, workDir, timeout, maxOutputBytes)
+		res, _, err = c.runExecOnce(ctx, containerID, []string{"/bin/sh", "-lc", cmd}, workDir, safeEnv, timeout, maxOutputBytes)
 	}
 	return res, err
 }
 
-func (c *DockerClient) runExecOnce(ctx context.Context, containerID string, argv []string, workDir string, timeout time.Duration, maxOutputBytes int) (*ExecResult, bool, error) {
+// sanitizeExecEnv 在 Docker Exec 边界执行纵深防御二次过滤，彻底阻断非法键名、NUL 值及代理/动态链接器等受保护系统变量。
+func sanitizeExecEnv(env []string) []string {
+	if len(env) == 0 {
+		return nil
+	}
+	safe := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, val, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if envutil.ValidateKey(key) != nil || envutil.ValidateValue(val) != nil {
+			continue
+		}
+		safe = append(safe, key+"="+val)
+	}
+	if len(safe) == 0 {
+		return nil
+	}
+	return safe
+}
+
+func (c *DockerClient) runExecOnce(ctx context.Context, containerID string, argv []string, workDir string, safeEnv []string, timeout time.Duration, maxOutputBytes int) (*ExecResult, bool, error) {
 	startTime := time.Now()
 
 	createReq := map[string]any{
@@ -354,6 +379,9 @@ func (c *DockerClient) runExecOnce(ctx context.Context, containerID string, argv
 		"WorkingDir":   workDir,
 		"User":         "1000:1000",
 		"Cmd":          argv,
+	}
+	if len(safeEnv) > 0 {
+		createReq["Env"] = safeEnv
 	}
 	var execCreateResp struct {
 		ID string `json:"Id"`
@@ -473,7 +501,7 @@ func (c *DockerClient) cleanupTimedOutExec(containerID, execID string) {
 	}
 	// 仅清理超时 exec 对应的进程及其子进程，绝不向 PID 1 发送信号
 	killCmd := fmt.Sprintf("kill -TERM %d 2>/dev/null || true; sleep 0.2; kill -KILL %d 2>/dev/null || true", pid, pid)
-	_, _, _ = c.runExecOnce(ctx, containerID, []string{"/bin/sh", "-c", killCmd}, "/workspace", 3*time.Second, 1024)
+	_, _, _ = c.runExecOnce(ctx, containerID, []string{"/bin/sh", "-c", killCmd}, "/workspace", nil, 3*time.Second, 1024)
 }
 
 // PauseContainer 调用 Docker 原生暂停接口，作为无 cgroups v2 路径时的冻结兜底。

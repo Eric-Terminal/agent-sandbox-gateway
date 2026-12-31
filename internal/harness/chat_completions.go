@@ -188,6 +188,12 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	resolvedEnv, envErr := s.resolveRequestSandboxEnv(r.Context(), auth.User.ID, r, rawMap)
+	if envErr != nil {
+		writeOpenAIError(w, envErr.Status, envErr.Type, envErr.Code, envErr.Message)
+		return
+	}
+
 	rehydrated, err := s.RehydrateConversation(
 		r.Context(),
 		auth.User.ID,
@@ -200,14 +206,14 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upstreamMsgs := InjectSandboxSystemPrompt(rehydrated.Messages)
+	upstreamMsgs := InjectSandboxSystemPrompt(rehydrated.Messages, resolvedEnv.SortedKeys...)
 	mergedTools := MergeToolDefinitions(req.Tools)
 
 	if req.Stream {
-		s.serveChatCompletionsStream(w, r, auth, req, rawMap, upstreamMsgs, mergedTools, rehydrated.PreferredSandboxID)
+		s.serveChatCompletionsStream(w, r, auth, req, rawMap, upstreamMsgs, mergedTools, rehydrated.PreferredSandboxID, resolvedEnv.EnvPairs)
 		return
 	}
-	s.serveChatCompletionsNonStream(w, r, auth, req, rawMap, upstreamMsgs, mergedTools, rehydrated.PreferredSandboxID)
+	s.serveChatCompletionsNonStream(w, r, auth, req, rawMap, upstreamMsgs, mergedTools, rehydrated.PreferredSandboxID, resolvedEnv.EnvPairs)
 }
 
 // sandboxSession 封装单次对话内的沙箱懒加载与复用状态，纯闲聊场景下绝不创建沙箱容器。
@@ -298,6 +304,7 @@ func (s *Server) serveChatCompletionsStream(
 	upstreamMsgs []model.ChatMessage,
 	mergedTools []model.ToolDefinition,
 	preferredSandboxID string,
+	sandboxEnv []string,
 ) {
 	ctx := r.Context()
 	publicBaseURL := s.resolvePublicBaseURL(r)
@@ -464,7 +471,7 @@ func (s *Server) serveChatCompletionsStream(
 
 		for _, tc := range builtinCalls {
 			_ = emitDelta(stepModel, "", fmt.Sprintf("\n> 🛠️ 执行 %s ...\n", tc.Function.Name))
-			toolOutput, summary := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, tc)
+			toolOutput, summary := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, sandboxEnv, tc)
 			_ = emitDelta(stepModel, "", fmt.Sprintf("> ✅ %s：%s\n", tc.Function.Name, summary))
 
 			toolMsg := model.ChatMessage{
@@ -557,6 +564,7 @@ func (s *Server) serveChatCompletionsNonStream(
 	upstreamMsgs []model.ChatMessage,
 	mergedTools []model.ToolDefinition,
 	preferredSandboxID string,
+	sandboxEnv []string,
 ) {
 	ctx := r.Context()
 	publicBaseURL := s.resolvePublicBaseURL(r)
@@ -651,7 +659,7 @@ func (s *Server) serveChatCompletionsNonStream(
 		expandedTurn = append(expandedTurn, assistantMsg)
 
 		for _, tc := range builtinCalls {
-			toolOutput, summary := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, tc)
+			toolOutput, summary := s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, sandboxEnv, tc)
 			reasoningTrace.WriteString(fmt.Sprintf("\n> 🛠️ %s：%s\n", tc.Function.Name, summary))
 			toolMsg := model.ChatMessage{
 				Role:       "tool",

@@ -155,6 +155,15 @@
   function closeAllModals() {
     document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
     state.confirmCallback = null;
+    const envVal = $("env-value");
+    if (envVal && envVal.type !== "password") {
+      envVal.type = "password";
+      const toggle = $("btn-toggle-env-value");
+      if (toggle) {
+        toggle.textContent = "显示";
+        toggle.setAttribute("aria-pressed", "false");
+      }
+    }
   }
 
   function openConfirm({ title, desc, okText, onConfirm }) {
@@ -212,7 +221,10 @@
     });
 
     if (tab === "channels") loadChannelsAndKeys();
-    else if (tab === "sandboxes") loadSandboxes();
+    else if (tab === "sandboxes") {
+      loadSandboxes();
+      window.ASGEnvPanel?.load();
+    }
     else if (tab === "admin") loadAdminUsers(false);
   }
 
@@ -249,6 +261,7 @@
     state.keys = [];
     state.sandboxes = [];
     state.users = [];
+    window.ASGEnvPanel?.reset();
     showView("view-auth");
     showToast("已退出登录");
   }
@@ -711,6 +724,19 @@
     });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAllModals(); });
   }
+
+  window.ASGConsole = {
+    apiRequest,
+    escapeHTML,
+    showToast,
+    formatTime,
+    openModal,
+    closeAllModals,
+    openConfirm,
+    showError,
+    hideError,
+    copyText,
+  };
 
   initTheme();
   bindEvents();
