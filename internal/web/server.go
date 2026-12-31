@@ -68,6 +68,7 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 
 	// 认证与会话接口
+	mux.HandleFunc("GET /api/auth/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("POST /api/auth/register", s.withCSRF(s.withAuthRateLimit(s.handleRegister)))
 	mux.HandleFunc("POST /api/auth/login", s.withCSRF(s.withAuthRateLimit(s.handleLogin)))
 	mux.HandleFunc("POST /api/auth/logout", s.withCSRF(s.handleLogout))
@@ -90,7 +91,10 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sandbox-envs", s.withCSRF(s.withActiveUser(s.handleUpsertSandboxEnv)))
 	mux.HandleFunc("DELETE /api/sandbox-envs/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteSandboxEnv)))
 
-	// 管理员审批与配额接口
+	// 管理员用户与激活码管理接口
+	mux.HandleFunc("GET /api/admin/invites", s.withAdmin(s.handleAdminListInvites))
+	mux.HandleFunc("POST /api/admin/invites", s.withCSRF(s.withAdmin(s.handleAdminCreateInvite)))
+	mux.HandleFunc("DELETE /api/admin/invites/{id}", s.withCSRF(s.withAdmin(s.handleAdminDeleteInvite)))
 	mux.HandleFunc("GET /api/admin/users", s.withAdmin(s.handleAdminListUsers))
 	mux.HandleFunc("PATCH /api/admin/users/{id}", s.withCSRF(s.withAdmin(s.handleAdminUpdateUser)))
 
@@ -152,7 +156,7 @@ func (s *ConsoleServer) withAuthRateLimit(next http.HandlerFunc) http.HandlerFun
 	}
 }
 
-// withAuthenticated 校验有效 Web 登录会话并将当前用户写入请求上下文（允许待审批用户查看自身状态）。
+// withAuthenticated 校验有效 Web 登录会话并将当前用户写入请求上下文。
 func (s *ConsoleServer) withAuthenticated(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, err := s.authenticateRequest(r)
@@ -169,15 +173,11 @@ func (s *ConsoleServer) withAuthenticated(next http.HandlerFunc) http.HandlerFun
 	}
 }
 
-// withActiveUser 要求已登录且账号状态为 active，拦截未审批或已禁用账号访问业务接口。
+// withActiveUser 要求已登录且账号状态为 active，拦截非激活账号访问业务接口。
 func (s *ConsoleServer) withActiveUser(next http.HandlerFunc) http.HandlerFunc {
 	return s.withAuthenticated(func(w http.ResponseWriter, r *http.Request) {
 		user := currentUser(r.Context())
 		if user.Status != model.StatusActive {
-			if user.Status == model.StatusPending {
-				writeError(w, http.StatusForbidden, "账号正在等待管理员审批激活，暂不可使用此功能")
-				return
-			}
 			writeError(w, http.StatusForbidden, "账号未处于激活状态，无法访问此接口")
 			return
 		}

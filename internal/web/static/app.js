@@ -4,12 +4,13 @@
   const state = {
     user: null,
     publicBaseURL: "",
+    needsSetup: false,
+    pendingInviteCode: "",
     authMode: "login",
     activeTab: "channels",
     channels: [],
     keys: [],
     sandboxes: [],
-    users: [],
     confirmCallback: null,
   };
 
@@ -93,6 +94,13 @@
     if (diffSec < 60 && diffSec >= 0) return "刚刚";
     if (diffSec < 3600 && diffSec >= 0) return `${Math.floor(diffSec / 60)} 分钟前`;
     if (diffSec < 86400 && diffSec >= 0) return `${Math.floor(diffSec / 3600)} 小时前`;
+    return formatDateTime(iso);
+  }
+
+  function formatDateTime(iso) {
+    if (!iso) return "-";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "-";
     const pad = (n) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
@@ -121,22 +129,53 @@
   }
 
   function showView(viewId) {
-    ["view-loading", "view-auth", "view-pending", "view-app"].forEach((id) => {
+    ["view-loading", "view-auth", "view-app"].forEach((id) => {
       $(id).classList.toggle("hidden", id !== viewId);
     });
   }
 
-  function switchAuthMode(mode) {
-    state.authMode = mode;
-    const isReg = mode === "register";
+  function renderAuthMode() {
+    hideError("auth-error");
+    const setupHeader = $("auth-setup-header");
+    const segmented = $("auth-segmented");
+    const inviteField = $("auth-invite-field");
+    const inviteInput = $("auth-invite-code");
+    const passwordInput = $("auth-password");
+    const hint = $("auth-hint");
+    const submitBtn = $("auth-submit");
+
+    if (state.needsSetup) {
+      state.authMode = "register";
+      setupHeader.classList.remove("hidden");
+      segmented.classList.add("hidden");
+      inviteField.classList.add("hidden");
+      inviteInput.required = false;
+      passwordInput.setAttribute("autocomplete", "new-password");
+      passwordInput.placeholder = "请设置管理员密码（至少 8 位）";
+      hint.classList.add("hidden");
+      submitBtn.textContent = "创建管理员并进入控制台";
+      return;
+    }
+
+    setupHeader.classList.add("hidden");
+    segmented.classList.remove("hidden");
+    const isReg = state.authMode === "register";
     $("auth-tab-login").classList.toggle("active", !isReg);
     $("auth-tab-login").setAttribute("aria-selected", String(!isReg));
     $("auth-tab-register").classList.toggle("active", isReg);
     $("auth-tab-register").setAttribute("aria-selected", String(isReg));
-    $("auth-submit").textContent = isReg ? "注册并进入" : "登录";
-    $("auth-password").setAttribute("autocomplete", isReg ? "new-password" : "current-password");
-    $("auth-hint").classList.toggle("hidden", !isReg);
-    hideError("auth-error");
+    inviteField.classList.toggle("hidden", !isReg);
+    inviteInput.required = isReg;
+    passwordInput.setAttribute("autocomplete", isReg ? "new-password" : "current-password");
+    passwordInput.placeholder = isReg ? "请设置密码（至少 8 位）" : "请输入密码";
+    hint.classList.toggle("hidden", !isReg);
+    submitBtn.textContent = isReg ? "注册并进入" : "登录";
+  }
+
+  function switchAuthMode(mode) {
+    if (state.needsSetup) return;
+    state.authMode = mode;
+    renderAuthMode();
   }
 
   function showError(id, msg) {
@@ -174,14 +213,47 @@
     openModal("modal-confirm");
   }
 
+  // 解析 URL 中携带的邀请激活码并清理地址栏参数，避免后续刷新残留。
+  function consumeURLInviteParam() {
+    const params = new URLSearchParams(window.location.search);
+    const invite = (params.get("invite") || "").trim();
+    if (!invite) return;
+    state.pendingInviteCode = invite;
+    params.delete("invite");
+    const nextSearch = params.toString();
+    const cleanURL = window.location.pathname + (nextSearch ? `?${nextSearch}` : "") + window.location.hash;
+    window.history.replaceState({}, document.title, cleanURL);
+  }
+
+  async function enterAuthView() {
+    state.user = null;
+    try {
+      const boot = await apiRequest("GET", "/api/auth/bootstrap");
+      state.needsSetup = Boolean(boot.needs_setup);
+    } catch (_) {
+      state.needsSetup = false;
+    }
+
+    if (!state.needsSetup && state.pendingInviteCode) {
+      state.authMode = "register";
+      $("auth-invite-code").value = state.pendingInviteCode;
+      state.pendingInviteCode = "";
+    } else if (!state.needsSetup) {
+      state.authMode = "login";
+    }
+
+    renderAuthMode();
+    showView("view-auth");
+  }
+
   // 会话初始化
   async function bootstrap() {
+    consumeURLInviteParam();
     try {
       const data = await apiRequest("GET", "/api/auth/me");
       applySession(data.user, data.public_base_url);
     } catch (_) {
-      state.user = null;
-      showView("view-auth");
+      await enterAuthView();
     }
   }
 
@@ -189,12 +261,7 @@
     state.user = user;
     state.publicBaseURL = publicBaseURL || "";
     if (!user) {
-      showView("view-auth");
-      return;
-    }
-    if (user.status === "pending") {
-      $("pending-username").textContent = user.username;
-      showView("view-pending");
+      enterAuthView();
       return;
     }
 
@@ -208,7 +275,6 @@
 
     showView("view-app");
     selectTab(state.activeTab);
-    if (isAdmin) loadAdminUsers(true);
   }
 
   function selectTab(tab) {
@@ -225,7 +291,7 @@
       loadSandboxes();
       window.ASGEnvPanel?.load();
     }
-    else if (tab === "admin") loadAdminUsers(false);
+    else if (tab === "admin") window.ASGAdminPanel?.load();
   }
 
   async function handleAuthSubmit(e) {
@@ -237,15 +303,30 @@
       showError("auth-error", "请输入用户名和密码");
       return;
     }
+
+    const isRegister = state.needsSetup || state.authMode === "register";
+    const payload = { username, password };
+    if (isRegister && !state.needsSetup) {
+      const inviteCode = $("auth-invite-code").value.trim();
+      if (!inviteCode) {
+        showError("auth-error", "请输入注册激活码");
+        return;
+      }
+      payload.invite_code = inviteCode;
+    }
+
     const btn = $("auth-submit");
     btn.disabled = true;
     try {
-      const endpoint = state.authMode === "register" ? "/api/auth/register" : "/api/auth/login";
-      const data = await apiRequest("POST", endpoint, { username, password });
+      const endpoint = isRegister ? "/api/auth/register" : "/api/auth/login";
+      const data = await apiRequest("POST", endpoint, payload);
+      const wasSetup = state.needsSetup;
+      state.needsSetup = false;
       $("auth-password").value = "";
+      $("auth-invite-code").value = "";
       applySession(data.user, data.public_base_url);
-      if (state.authMode === "register") {
-        showToast(data.user.status === "active" ? "账号已创建并自动激活" : "注册成功，等待管理员审批", "success");
+      if (isRegister) {
+        showToast(wasSetup ? "管理员账号已初始化" : "注册成功，欢迎使用", "success");
       }
     } catch (err) {
       showError("auth-error", err.message);
@@ -260,9 +341,9 @@
     state.channels = [];
     state.keys = [];
     state.sandboxes = [];
-    state.users = [];
     window.ASGEnvPanel?.reset();
-    showView("view-auth");
+    window.ASGAdminPanel?.reset();
+    await enterAuthView();
     showToast("已退出登录");
   }
 
@@ -543,152 +624,17 @@
     });
   }
 
-  // ===== 管理员用户审批 =====
-  const USER_STATUS_MAP = {
-    pending: { label: "待审批", cls: "badge-warning" },
-    active: { label: "已激活", cls: "badge-success" },
-    disabled: { label: "已禁用", cls: "badge-danger" },
-  };
-
-  async function loadAdminUsers(silent) {
-    try {
-      const data = await apiRequest("GET", "/api/admin/users");
-      state.users = data.users || [];
-      const pendingCount = state.users.filter((u) => u.status === "pending").length;
-      const badge = $("admin-pending-badge");
-      badge.textContent = String(pendingCount);
-      badge.classList.toggle("hidden", pendingCount === 0);
-      if (!silent) renderAdminUsers();
-    } catch (err) {
-      if (!silent) showToast(err.message, "error");
-    }
-  }
-
-  function renderAdminUsers() {
-    const pendingCount = state.users.filter((u) => u.status === "pending").length;
-    $("admin-summary").textContent = pendingCount > 0
-      ? `共有 ${state.users.length} 个账号，其中 ${pendingCount} 个等待审批激活。`
-      : `共有 ${state.users.length} 个账号，当前无待审批申请。`;
-
-    const container = $("admin-users-container");
-    if (state.users.length === 0) {
-      container.innerHTML = `<div class="empty-state">暂无注册用户。</div>`;
-      return;
-    }
-
-    container.innerHTML = state.users.map((u) => {
-      const st = USER_STATUS_MAP[u.status] || { label: u.status, cls: "badge-neutral" };
-      const roleTag = u.role === "admin" ? `<span class="badge badge-info">管理员</span>` : `<span class="badge badge-neutral">成员</span>`;
-      const isSelf = state.user && u.id === state.user.id;
-      const highlight = u.status === "pending" ? "row-highlight" : "";
-      let statusBtns = "";
-      if (u.status === "pending") {
-        statusBtns = `
-          <button type="button" class="btn btn-primary btn-sm js-user-status" data-id="${u.id}" data-status="active">批准激活</button>
-          <button type="button" class="btn btn-danger-outline btn-sm js-user-status" data-id="${u.id}" data-status="disabled">拒绝禁用</button>`;
-      } else if (u.status === "active") {
-        statusBtns = isSelf
-          ? `<button type="button" class="btn btn-ghost btn-sm" disabled title="不能禁用当前管理员账号">当前账号</button>`
-          : `<button type="button" class="btn btn-danger-outline btn-sm js-user-status" data-id="${u.id}" data-status="disabled">禁用</button>`;
-      } else {
-        statusBtns = `<button type="button" class="btn btn-secondary btn-sm js-user-status" data-id="${u.id}" data-status="active">重新激活</button>`;
-      }
-
-      return `
-        <div class="row-item ${highlight}">
-          <div class="row-main">
-            <div class="row-title-line">
-              <span class="row-title mono">${escapeHTML(u.username)}</span>
-              ${roleTag}
-              <span class="badge ${st.cls}"><span class="dot"></span>${escapeHTML(st.label)}</span>
-            </div>
-            <div class="row-meta">
-              <span>ID #${u.id}</span>
-              <span>注册于 ${escapeHTML(formatTime(u.created_at))}</span>
-            </div>
-          </div>
-          <div class="row-actions">
-            <label class="quota-inline">
-              <span>最大并发沙箱</span>
-              <input type="number" min="1" max="100" value="${u.max_concurrent_sandboxes}" class="quota-input js-quota-val" data-id="${u.id}" />
-            </label>
-            <button type="button" class="btn btn-secondary btn-sm js-save-quota" data-id="${u.id}">保存配额</button>
-            ${statusBtns}
-          </div>
-        </div>`;
-    }).join("");
-
-    container.querySelectorAll(".js-save-quota").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = Number(btn.dataset.id);
-        const quota = Number(container.querySelector(`.js-quota-val[data-id="${id}"]`)?.value);
-        if (!Number.isInteger(quota) || quota < 1 || quota > 100) {
-          showToast("配额需为 1 到 100 之间的整数", "error");
-          return;
-        }
-        btn.disabled = true;
-        try {
-          const data = await apiRequest("PATCH", `/api/admin/users/${id}`, { max_concurrent_sandboxes: quota });
-          if (state.user && data.user && data.user.id === state.user.id) {
-            state.user = data.user;
-            $("topbar-quota").textContent = `并发配额 ${data.user.max_concurrent_sandboxes}`;
-          }
-          showToast("并发配额已更新", "success");
-          await loadAdminUsers(false);
-        } catch (err) {
-          showToast(err.message, "error");
-        } finally {
-          btn.disabled = false;
-        }
-      });
-    });
-
-    container.querySelectorAll(".js-user-status").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = Number(btn.dataset.id);
-        const nextStatus = btn.dataset.status;
-        const target = state.users.find((u) => u.id === id);
-        if (!target) return;
-        const doUpdate = async () => {
-          await apiRequest("PATCH", `/api/admin/users/${id}`, { status: nextStatus });
-          showToast(nextStatus === "active" ? `已激活账号 ${target.username}` : `已禁用账号 ${target.username}`, "success");
-          await loadAdminUsers(false);
-        };
-        if (nextStatus === "disabled") {
-          openConfirm({
-            title: "禁用账号",
-            desc: `确定禁用账号「${target.username}」？禁用后将立即强制下线其控制台会话并阻断其网关密钥请求。`,
-            okText: "确认禁用",
-            onConfirm: doUpdate,
-          });
-        } else {
-          btn.disabled = true;
-          doUpdate().catch((err) => showToast(err.message, "error")).finally(() => { btn.disabled = false; });
-        }
-      });
-    });
+  function updateCurrentUser(user) {
+    if (!user || !state.user || user.id !== state.user.id) return;
+    state.user = user;
+    $("topbar-quota").textContent = `并发配额 ${user.max_concurrent_sandboxes}`;
   }
 
   function bindEvents() {
     $("auth-tab-login").addEventListener("click", () => switchAuthMode("login"));
     $("auth-tab-register").addEventListener("click", () => switchAuthMode("register"));
     $("auth-form").addEventListener("submit", handleAuthSubmit);
-    $("btn-pending-logout").addEventListener("click", handleLogout);
     $("btn-logout").addEventListener("click", handleLogout);
-    $("btn-pending-refresh").addEventListener("click", async () => {
-      const btn = $("btn-pending-refresh");
-      btn.disabled = true;
-      try {
-        const data = await apiRequest("GET", "/api/auth/me");
-        applySession(data.user, data.public_base_url);
-        showToast(data.user.status === "pending" ? "仍处于等待审批状态" : "账号已激活，欢迎使用", data.user.status === "pending" ? "info" : "success");
-      } catch (err) {
-        showToast(err.message, "error");
-        showView("view-auth");
-      } finally {
-        btn.disabled = false;
-      }
-    });
 
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.addEventListener("click", () => selectTab(btn.dataset.tab));
@@ -701,7 +647,6 @@
     $("btn-copy-reveal-url").addEventListener("click", () => copyText($("reveal-base-url").textContent, "已复制客户端 Base URL"));
     $("btn-copy-reveal-key").addEventListener("click", () => copyText($("reveal-plain-key").textContent, "已复制明文网关密钥"));
     $("btn-refresh-sandboxes").addEventListener("click", () => loadSandboxes());
-    $("btn-refresh-users").addEventListener("click", () => loadAdminUsers(false));
 
     $("btn-confirm-ok").addEventListener("click", async () => {
       if (!state.confirmCallback) return;
@@ -730,12 +675,15 @@
     escapeHTML,
     showToast,
     formatTime,
+    formatDateTime,
     openModal,
     closeAllModals,
     openConfirm,
     showError,
     hideError,
     copyText,
+    getCurrentUser: () => state.user,
+    updateCurrentUser,
   };
 
   initTheme();

@@ -268,13 +268,18 @@ func TestFullStackEndToEnd(t *testing.T) {
 		return resp, raw
 	}
 
-	// Step A: 首用户注册自动成为管理员
+	// Step A: 空库探测 needs_setup=true，首用户无需激活码初始化为管理员
+	bootResp1, bootRaw1 := jsonReq(http.MethodGet, "/api/auth/bootstrap", nil, nil)
+	if bootResp1.StatusCode != http.StatusOK || !strings.Contains(string(bootRaw1), `"needs_setup":true`) {
+		t.Fatalf("期望空库 needs_setup=true，实际: status=%d body=%s", bootResp1.StatusCode, string(bootRaw1))
+	}
+
 	adminResp, _ := jsonReq(http.MethodPost, "/api/auth/register", nil, map[string]string{
 		"username": "admin_owner",
 		"password": "StrongPassword123!",
 	})
 	if adminResp.StatusCode != http.StatusCreated && adminResp.StatusCode != http.StatusOK {
-		t.Fatalf("管理员注册失败: status=%d", adminResp.StatusCode)
+		t.Fatalf("管理员初始化注册失败: status=%d", adminResp.StatusCode)
 	}
 	var adminCookie *http.Cookie
 	for _, c := range adminResp.Cookies() {
@@ -283,13 +288,44 @@ func TestFullStackEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Step B: 朋友注册处于 pending 状态
+	// Step B: 管理员创建后无码裸注册必须被 403 拦截，绝不写入数据库
+	noCodeResp, _ := jsonReq(http.MethodPost, "/api/auth/register", nil, map[string]string{
+		"username": "spammer_bot",
+		"password": "SpammerPassword123!",
+	})
+	if noCodeResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("期望无激活码注册被 403 拦截，实际返回 %d", noCodeResp.StatusCode)
+	}
+
+	// Step C: 管理员签发单次激活码，朋友凭码注册即刻激活（且单次码不可被二次复用）
+	invResp, invRaw := jsonReq(http.MethodPost, "/api/admin/invites", adminCookie, map[string]any{
+		"note":                     "给 Alice 的专属码",
+		"max_uses":                 1,
+		"max_concurrent_sandboxes": 3,
+		"expires_in_hours":         24,
+	})
+	if invResp.StatusCode != http.StatusCreated && invResp.StatusCode != http.StatusOK {
+		t.Fatalf("管理员签发激活码失败: status=%d body=%s", invResp.StatusCode, string(invRaw))
+	}
+	var invPayload map[string]any
+	_ = json.Unmarshal(invRaw, &invPayload)
+	inviteCode, _ := invPayload["code"].(string)
+	if inviteCode == "" {
+		if nested, ok := invPayload["invite"].(map[string]any); ok {
+			inviteCode, _ = nested["code"].(string)
+		}
+	}
+	if !strings.HasPrefix(inviteCode, "ASG-") {
+		t.Fatalf("未返回有效的 ASG- 激活码: %s", string(invRaw))
+	}
+
 	friendResp, friendRaw := jsonReq(http.MethodPost, "/api/auth/register", nil, map[string]string{
-		"username": "alice_friend",
-		"password": "AlicePassword123!",
+		"username":    "alice_friend",
+		"password":    "AlicePassword123!",
+		"invite_code": inviteCode,
 	})
 	if friendResp.StatusCode != http.StatusCreated && friendResp.StatusCode != http.StatusOK {
-		t.Fatalf("朋友注册失败: status=%d body=%s", friendResp.StatusCode, string(friendRaw))
+		t.Fatalf("朋友凭激活码注册失败: status=%d body=%s", friendResp.StatusCode, string(friendRaw))
 	}
 	var friendCookie *http.Cookie
 	for _, c := range friendResp.Cookies() {
@@ -298,23 +334,13 @@ func TestFullStackEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 未激活前尝试建渠道必须 403
-	blockedResp, _ := jsonReq(http.MethodPost, "/api/channels", friendCookie, map[string]string{
-		"name":     "MyOpenAI",
-		"base_url": upstreamLLM.URL + "/v1",
-		"api_key":  "sk-friend-real-secret-key",
+	reuseResp, _ := jsonReq(http.MethodPost, "/api/auth/register", nil, map[string]string{
+		"username":    "bob_reuse",
+		"password":    "BobPassword123!",
+		"invite_code": inviteCode,
 	})
-	if blockedResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("期望未激活账号返回 403，实际返回 %d", blockedResp.StatusCode)
-	}
-
-	// Step C: 管理员查询待审批列表并批准激活 alice_friend (ID=2)
-	approveResp, approveRaw := jsonReq(http.MethodPatch, "/api/admin/users/2", adminCookie, map[string]any{
-		"status":                   "active",
-		"max_concurrent_sandboxes": 3,
-	})
-	if approveResp.StatusCode != http.StatusOK {
-		t.Fatalf("管理员激活用户失败: status=%d body=%s", approveResp.StatusCode, string(approveRaw))
+	if reuseResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("期望耗尽的单次激活码二次使用返回 403，实际返回 %d", reuseResp.StatusCode)
 	}
 
 	// Step D: 朋友创建上游渠道（同时验证填内网 IP 会被 netguard 拦截）

@@ -4,14 +4,137 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strings"
+	"time"
 
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/crypto"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
 )
 
+const (
+	maxInviteUses         = 1000
+	maxInviteQuota        = 32
+	maxInviteNoteRunes    = 128
+	maxInviteExpiresHours = 24 * 365 * 10
+)
+
+type adminCreateInvitePayload struct {
+	Note                   string `json:"note"`
+	MaxUses                *int   `json:"max_uses"`
+	MaxConcurrentSandboxes int    `json:"max_concurrent_sandboxes"`
+	ExpiresInHours         int    `json:"expires_in_hours"`
+}
+
 type adminUpdateUserPayload struct {
 	Status                 *model.UserStatus `json:"status"`
 	MaxConcurrentSandboxes *int              `json:"max_concurrent_sandboxes"`
+}
+
+func (s *ConsoleServer) handleAdminListInvites(w http.ResponseWriter, r *http.Request) {
+	invites, err := s.repo.ListInviteCodes(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "获取激活码列表失败")
+		return
+	}
+	if invites == nil {
+		invites = []model.InviteCode{}
+	}
+
+	sort.SliceStable(invites, func(i, j int) bool {
+		if !invites[i].CreatedAt.Equal(invites[j].CreatedAt) {
+			return invites[i].CreatedAt.After(invites[j].CreatedAt)
+		}
+		return invites[i].ID > invites[j].ID
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{"invites": invites})
+}
+
+func (s *ConsoleServer) handleAdminCreateInvite(w http.ResponseWriter, r *http.Request) {
+	adminUser := currentUser(r.Context())
+	var req adminCreateInvitePayload
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	note := strings.TrimSpace(req.Note)
+	if len([]rune(note)) > maxInviteNoteRunes {
+		writeError(w, http.StatusBadRequest, "备注长度不能超过 128 个字符")
+		return
+	}
+
+	maxUses := 1
+	if req.MaxUses != nil {
+		if *req.MaxUses < 1 || *req.MaxUses > maxInviteUses {
+			writeError(w, http.StatusBadRequest, "可用次数需介于 1 到 1000 之间")
+			return
+		}
+		maxUses = *req.MaxUses
+	}
+
+	quota := req.MaxConcurrentSandboxes
+	if quota <= 0 {
+		quota = s.cfg.Sandbox.DefaultMaxConcurrent
+		if quota <= 0 {
+			quota = 3
+		}
+	}
+	if quota < 1 || quota > maxInviteQuota {
+		writeError(w, http.StatusBadRequest, "预设并发沙箱配额需介于 1 到 32 之间")
+		return
+	}
+
+	if req.ExpiresInHours > maxInviteExpiresHours {
+		writeError(w, http.StatusBadRequest, "有效期超出允许范围")
+		return
+	}
+	var expiresAt *time.Time
+	if req.ExpiresInHours > 0 {
+		t := time.Now().UTC().Add(time.Duration(req.ExpiresInHours) * time.Hour)
+		expiresAt = &t
+	}
+
+	code, err := crypto.GenerateInviteCode()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "生成注册激活码失败")
+		return
+	}
+
+	created, err := s.repo.CreateInviteCode(r.Context(), &model.InviteCode{
+		Code:                   code,
+		Note:                   note,
+		MaxUses:                maxUses,
+		MaxConcurrentSandboxes: quota,
+		CreatedBy:              adminUser.ID,
+		ExpiresAt:              expiresAt,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "保存注册激活码失败")
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{"invite": created})
+}
+
+func (s *ConsoleServer) handleAdminDeleteInvite(w http.ResponseWriter, r *http.Request) {
+	inviteID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if err := s.repo.DeleteInviteCode(r.Context(), inviteID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "激活码不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "删除激活码失败")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *ConsoleServer) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
@@ -24,7 +147,7 @@ func (s *ConsoleServer) handleAdminListUsers(w http.ResponseWriter, r *http.Requ
 		users = []model.User{}
 	}
 
-	// 将待审批账号置顶排序，其次按激活态和禁用态分组，组内按最新注册时间倒序排列。
+	// 按正常态置前、禁用态置后，组内按最新注册时间倒序排列。
 	sort.SliceStable(users, func(i, j int) bool {
 		pi := statusSortOrder(users[i].Status)
 		pj := statusSortOrder(users[j].Status)
@@ -42,14 +165,12 @@ func (s *ConsoleServer) handleAdminListUsers(w http.ResponseWriter, r *http.Requ
 
 func statusSortOrder(st model.UserStatus) int {
 	switch st {
-	case model.StatusPending:
-		return 0
 	case model.StatusActive:
-		return 1
+		return 0
 	case model.StatusDisabled:
-		return 2
+		return 1
 	default:
-		return 3
+		return 2
 	}
 }
 
@@ -84,10 +205,10 @@ func (s *ConsoleServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 	newStatus := target.Status
 	if req.Status != nil {
 		switch *req.Status {
-		case model.StatusPending, model.StatusActive, model.StatusDisabled:
+		case model.StatusActive, model.StatusDisabled:
 			newStatus = *req.Status
 		default:
-			writeError(w, http.StatusBadRequest, "无效的账号状态，仅支持 pending、active 或 disabled")
+			writeError(w, http.StatusBadRequest, "无效的账号状态，仅支持 active 或 disabled")
 			return
 		}
 	}

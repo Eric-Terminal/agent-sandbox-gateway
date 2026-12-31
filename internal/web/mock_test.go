@@ -17,17 +17,20 @@ import (
 
 // mockRepo 提供线程安全的内存存储实现，用于隔离验证控制面业务逻辑与鉴权链路。
 type mockRepo struct {
-	mu          sync.Mutex
-	nextUserID  int64
-	nextChanID  int64
-	nextKeyID   int64
-	nextEnvID   int64
-	users       map[int64]*model.User
-	sessions    map[string]mockSession
-	channels    map[int64]*model.UpstreamChannel
-	keys        map[int64]*model.GatewayKey
-	sandboxEnvs map[int64]*model.SandboxEnvVar
-	sandboxes   map[string]*model.SandboxInfo
+	mu                   sync.Mutex
+	nextUserID           int64
+	nextInviteID         int64
+	nextChanID           int64
+	nextKeyID            int64
+	nextEnvID            int64
+	forceBootstrapClosed bool
+	users                map[int64]*model.User
+	invites              map[int64]*model.InviteCode
+	sessions             map[string]mockSession
+	channels             map[int64]*model.UpstreamChannel
+	keys                 map[int64]*model.GatewayKey
+	sandboxEnvs          map[int64]*model.SandboxEnvVar
+	sandboxes            map[string]*model.SandboxInfo
 }
 
 type mockSession struct {
@@ -37,16 +40,18 @@ type mockSession struct {
 
 func newMockRepo() *mockRepo {
 	return &mockRepo{
-		nextUserID:  1,
-		nextChanID:  1,
-		nextKeyID:   1,
-		nextEnvID:   1,
-		users:       make(map[int64]*model.User),
-		sessions:    make(map[string]mockSession),
-		channels:    make(map[int64]*model.UpstreamChannel),
-		keys:        make(map[int64]*model.GatewayKey),
-		sandboxEnvs: make(map[int64]*model.SandboxEnvVar),
-		sandboxes:   make(map[string]*model.SandboxInfo),
+		nextUserID:   1,
+		nextInviteID: 1,
+		nextChanID:   1,
+		nextKeyID:    1,
+		nextEnvID:    1,
+		users:        make(map[int64]*model.User),
+		invites:      make(map[int64]*model.InviteCode),
+		sessions:     make(map[string]mockSession),
+		channels:     make(map[int64]*model.UpstreamChannel),
+		keys:         make(map[int64]*model.GatewayKey),
+		sandboxEnvs:  make(map[int64]*model.SandboxEnvVar),
+		sandboxes:    make(map[string]*model.SandboxInfo),
 	}
 }
 
@@ -73,6 +78,120 @@ func (m *mockRepo) CreateUser(_ context.Context, username, passwordHash string, 
 	m.users[u.ID] = u
 	cp := *u
 	return &cp, nil
+}
+
+func (m *mockRepo) BootstrapFirstAdmin(_ context.Context, username, passwordHash string, maxSandboxes int) (*model.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.forceBootstrapClosed || len(m.users) > 0 {
+		return nil, store.ErrBootstrapClosed
+	}
+	now := time.Now().UTC()
+	u := &model.User{
+		ID:                     m.nextUserID,
+		Username:               username,
+		PasswordHash:           passwordHash,
+		Role:                   model.RoleAdmin,
+		Status:                 model.StatusActive,
+		MaxConcurrentSandboxes: maxSandboxes,
+		CreatedAt:              now,
+		UpdatedAt:              now,
+	}
+	m.nextUserID++
+	m.users[u.ID] = u
+	cp := *u
+	return &cp, nil
+}
+
+func (m *mockRepo) RegisterUserWithInviteCode(_ context.Context, username, passwordHash, inviteCode string, now time.Time) (*model.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	code := strings.ToUpper(strings.TrimSpace(inviteCode))
+	var matched *model.InviteCode
+	for _, inv := range m.invites {
+		if strings.EqualFold(inv.Code, code) {
+			matched = inv
+			break
+		}
+	}
+	if matched == nil || matched.UsedCount >= matched.MaxUses {
+		return nil, store.ErrInvalidInviteCode
+	}
+	if matched.ExpiresAt != nil && !now.Before(*matched.ExpiresAt) {
+		return nil, store.ErrInvalidInviteCode
+	}
+
+	for _, u := range m.users {
+		if u.Username == username {
+			return nil, store.ErrAlreadyExists
+		}
+	}
+
+	matched.UsedCount++
+	ts := now.UTC()
+	u := &model.User{
+		ID:                     m.nextUserID,
+		Username:               username,
+		PasswordHash:           passwordHash,
+		Role:                   model.RoleUser,
+		Status:                 model.StatusActive,
+		InviteCode:             matched.Code,
+		MaxConcurrentSandboxes: matched.MaxConcurrentSandboxes,
+		CreatedAt:              ts,
+		UpdatedAt:              ts,
+	}
+	m.nextUserID++
+	m.users[u.ID] = u
+	cp := *u
+	return &cp, nil
+}
+
+func cloneInvite(inv *model.InviteCode) model.InviteCode {
+	cp := *inv
+	if inv.ExpiresAt != nil {
+		t := *inv.ExpiresAt
+		cp.ExpiresAt = &t
+	}
+	return cp
+}
+
+func (m *mockRepo) CreateInviteCode(_ context.Context, invite *model.InviteCode) (*model.InviteCode, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, existing := range m.invites {
+		if strings.EqualFold(existing.Code, invite.Code) {
+			return nil, store.ErrAlreadyExists
+		}
+	}
+	cp := cloneInvite(invite)
+	cp.ID = m.nextInviteID
+	cp.UsedCount = 0
+	cp.CreatedAt = time.Now().UTC()
+	m.nextInviteID++
+	m.invites[cp.ID] = &cp
+	out := cloneInvite(&cp)
+	return &out, nil
+}
+
+func (m *mockRepo) ListInviteCodes(_ context.Context) ([]model.InviteCode, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	res := make([]model.InviteCode, 0, len(m.invites))
+	for _, inv := range m.invites {
+		res = append(res, cloneInvite(inv))
+	}
+	return res, nil
+}
+
+func (m *mockRepo) DeleteInviteCode(_ context.Context, inviteID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.invites[inviteID]; !ok {
+		return store.ErrNotFound
+	}
+	delete(m.invites, inviteID)
+	return nil
 }
 
 func (m *mockRepo) GetUserByUsername(_ context.Context, username string) (*model.User, error) {

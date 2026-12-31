@@ -515,3 +515,169 @@ func TestUserSandboxEnvsUpsertIsolationAndCascadeDelete(t *testing.T) {
 		t.Fatalf("删除 alice 不应影响 bob 的环境变量，实际: %+v, err=%v", bobAfter, err)
 	}
 }
+
+func TestBootstrapAndInviteCodes(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+
+	// 1. 首次初始化首个管理员成功，二次调用必须返回 ErrBootstrapClosed
+	admin, err := st.BootstrapFirstAdmin(ctx, "root_admin", "hash-root", 8)
+	if err != nil {
+		t.Fatalf("首次 BootstrapFirstAdmin 失败: %v", err)
+	}
+	if admin.ID <= 0 || admin.Role != model.RoleAdmin || admin.Status != model.StatusActive ||
+		admin.InviteCode != "" || admin.MaxConcurrentSandboxes != 8 {
+		t.Fatalf("首个管理员字段不符合预期: %+v", admin)
+	}
+
+	if _, err := st.BootstrapFirstAdmin(ctx, "second_admin", "hash-second", 4); !errors.Is(err, ErrBootstrapClosed) {
+		t.Fatalf("期望二次 BootstrapFirstAdmin 返回 ErrBootstrapClosed，实际: %v", err)
+	}
+	if n, err := st.CountUsers(ctx); err != nil || n != 1 {
+		t.Fatalf("二次初始化被拒后用户总数应仍为 1，实际 n=%d, err=%v", n, err)
+	}
+
+	// 2. 激活码创建（规范化大写去空白、重复报错）、按 id DESC 列表查询、删除
+	baseNow := time.Now().UTC().Truncate(time.Millisecond)
+	futureExp := baseNow.Add(2 * time.Hour)
+	pastExp := baseNow.Add(-time.Minute)
+
+	invSingle, err := st.CreateInviteCode(ctx, &model.InviteCode{
+		Code:                   "  asg-test-2222-3333  ",
+		Note:                   "单次体验码",
+		MaxUses:                1,
+		MaxConcurrentSandboxes: 5,
+		CreatedBy:              admin.ID,
+		ExpiresAt:              &futureExp,
+	})
+	if err != nil {
+		t.Fatalf("创建单次激活码失败: %v", err)
+	}
+	if invSingle.ID <= 0 || invSingle.Code != "ASG-TEST-2222-3333" || invSingle.UsedCount != 0 || invSingle.CreatedAt.IsZero() {
+		t.Fatalf("创建的单次激活码字段不符合预期: %+v", invSingle)
+	}
+	if invSingle.ExpiresAt == nil || !invSingle.ExpiresAt.Equal(futureExp) {
+		t.Fatalf("激活码过期时间不符: got %v, want %v", invSingle.ExpiresAt, futureExp)
+	}
+
+	// 相同规范化码重复创建必须返回 ErrAlreadyExists
+	if _, err := st.CreateInviteCode(ctx, &model.InviteCode{
+		Code:                   "ASG-TEST-2222-3333",
+		MaxUses:                3,
+		MaxConcurrentSandboxes: 2,
+		CreatedBy:              admin.ID,
+	}); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("期望重复激活码返回 ErrAlreadyExists，实际: %v", err)
+	}
+
+	invExpired, err := st.CreateInviteCode(ctx, &model.InviteCode{
+		Code:                   "ASG-EXPD-4444-5555",
+		Note:                   "已过期码",
+		MaxUses:                5,
+		MaxConcurrentSandboxes: 2,
+		CreatedBy:              admin.ID,
+		ExpiresAt:              &pastExp,
+	})
+	if err != nil {
+		t.Fatalf("创建已过期激活码失败: %v", err)
+	}
+
+	invRollback, err := st.CreateInviteCode(ctx, &model.InviteCode{
+		Code:                   "ASG-ROLL-6666-7777",
+		Note:                   "回滚校验码",
+		MaxUses:                1,
+		MaxConcurrentSandboxes: 4,
+		CreatedBy:              admin.ID,
+	})
+	if err != nil {
+		t.Fatalf("创建回滚校验激活码失败: %v", err)
+	}
+
+	listed, err := st.ListInviteCodes(ctx)
+	if err != nil {
+		t.Fatalf("列出激活码失败: %v", err)
+	}
+	if len(listed) != 3 || listed[0].ID != invRollback.ID || listed[1].ID != invExpired.ID || listed[2].ID != invSingle.ID {
+		t.Fatalf("期望按 id DESC 返回 3 条激活码，实际: %+v", listed)
+	}
+
+	// 3. 空激活码 / 不存在激活码 / 已过期激活码均返回 ErrInvalidInviteCode
+	for _, badCode := range []string{"", "   ", "ASG-NONE-8888-9999", invExpired.Code} {
+		if _, err := st.RegisterUserWithInviteCode(ctx, "invalid_user", "hash-x", badCode, baseNow); !errors.Is(err, ErrInvalidInviteCode) {
+			t.Fatalf("期望激活码 %q 注册返回 ErrInvalidInviteCode，实际: %v", badCode, err)
+		}
+	}
+
+	// 4. 单次激活码核销注册成功：支持大小写与前后空格，直接激活并继承沙箱配额与 InviteCode
+	alice, err := st.RegisterUserWithInviteCode(ctx, "alice_invited", "hash-alice", "  asg-test-2222-3333 ", baseNow)
+	if err != nil {
+		t.Fatalf("单次激活码核销注册失败: %v", err)
+	}
+	if alice.Role != model.RoleUser || alice.Status != model.StatusActive ||
+		alice.MaxConcurrentSandboxes != 5 || alice.InviteCode != "ASG-TEST-2222-3333" {
+		t.Fatalf("激活码注册后的用户字段不符合预期: %+v", alice)
+	}
+
+	// 确认 users.go 各读取路径均能完整读回 InviteCode
+	gotByID, err := st.GetUserByID(ctx, alice.ID)
+	if err != nil || gotByID.InviteCode != "ASG-TEST-2222-3333" {
+		t.Fatalf("GetUserByID 未读回 InviteCode: user=%+v, err=%v", gotByID, err)
+	}
+	gotByName, err := st.GetUserByUsername(ctx, "alice_invited")
+	if err != nil || gotByName.InviteCode != "ASG-TEST-2222-3333" {
+		t.Fatalf("GetUserByUsername 未读回 InviteCode: user=%+v, err=%v", gotByName, err)
+	}
+	if err := st.CreateWebSession(ctx, "tok-alice-inv", alice.ID, baseNow.Add(time.Hour)); err != nil {
+		t.Fatalf("创建会话失败: %v", err)
+	}
+	gotBySess, err := st.GetUserByWebSession(ctx, "tok-alice-inv", baseNow)
+	if err != nil || gotBySess.InviteCode != "ASG-TEST-2222-3333" {
+		t.Fatalf("GetUserByWebSession 未读回 InviteCode: user=%+v, err=%v", gotBySess, err)
+	}
+
+	// 5. 激活码次数耗尽后再次注册返回 ErrInvalidInviteCode
+	if _, err := st.RegisterUserWithInviteCode(ctx, "bob_late", "hash-bob", invSingle.Code, baseNow); !errors.Is(err, ErrInvalidInviteCode) {
+		t.Fatalf("期望次数耗尽激活码返回 ErrInvalidInviteCode，实际: %v", err)
+	}
+
+	// 6. 用户名重名冲突时返回 ErrAlreadyExists 且事务回滚，激活码 used_count 不被扣减，换用户名后仍可成功注册
+	if _, err := st.RegisterUserWithInviteCode(ctx, "alice_invited", "hash-dup", invRollback.Code, baseNow); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("期望重名注册返回 ErrAlreadyExists，实际: %v", err)
+	}
+
+	afterConflict, err := st.ListInviteCodes(ctx)
+	if err != nil {
+		t.Fatalf("重名冲突后查询激活码列表失败: %v", err)
+	}
+	if afterConflict[0].ID != invRollback.ID || afterConflict[0].UsedCount != 0 {
+		t.Fatalf("用户名重名回滚后激活码 used_count 应保持 0，实际: %+v", afterConflict[0])
+	}
+
+	charlie, err := st.RegisterUserWithInviteCode(ctx, "charlie_ok", "hash-charlie", invRollback.Code, baseNow)
+	if err != nil {
+		t.Fatalf("换用户名使用未扣减的激活码注册失败: %v", err)
+	}
+	if charlie.Status != model.StatusActive || charlie.MaxConcurrentSandboxes != 4 || charlie.InviteCode != invRollback.Code {
+		t.Fatalf("charlie 字段不符合预期: %+v", charlie)
+	}
+
+	afterRedeem, err := st.ListInviteCodes(ctx)
+	if err != nil {
+		t.Fatalf("核销后查询激活码列表失败: %v", err)
+	}
+	if afterRedeem[0].ID != invRollback.ID || afterRedeem[0].UsedCount != 1 {
+		t.Fatalf("成功注册后激活码 used_count 应为 1，实际: %+v", afterRedeem[0])
+	}
+
+	// 7. 删除激活码与重复删除返回 ErrNotFound
+	if err := st.DeleteInviteCode(ctx, invExpired.ID); err != nil {
+		t.Fatalf("删除激活码失败: %v", err)
+	}
+	if err := st.DeleteInviteCode(ctx, invExpired.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("期望重复删除激活码返回 ErrNotFound，实际: %v", err)
+	}
+	finalList, err := st.ListInviteCodes(ctx)
+	if err != nil || len(finalList) != 2 {
+		t.Fatalf("删除后期望剩余 2 条激活码，实际: %+v, err=%v", finalList, err)
+	}
+}

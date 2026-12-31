@@ -16,7 +16,7 @@
     </div>
   </div>
 
-  <!-- 未登录视图：登录 / 注册 -->
+  <!-- 未登录视图：首次初始化管理员 / 常规登录与激活码注册 -->
   <main id="view-auth" class="center-screen hidden">
     <div class="auth-shell">
       <div class="auth-brand">
@@ -37,7 +37,12 @@
       </div>
 
       <section class="card auth-card">
-        <div class="segmented" role="tablist" aria-label="认证模式">
+        <div id="auth-setup-header" class="setup-header hidden">
+          <h2>初始化管理员账号</h2>
+          <p>当前系统尚无用户，创建的首个账号将自动获得管理员权限。</p>
+        </div>
+
+        <div id="auth-segmented" class="segmented" role="tablist" aria-label="认证模式">
           <button type="button" id="auth-tab-login" class="segmented-btn active" role="tab" aria-selected="true">登录</button>
           <button type="button" id="auth-tab-register" class="segmented-btn" role="tab" aria-selected="false">注册账号</button>
         </div>
@@ -51,7 +56,11 @@
             <label for="auth-password">密码</label>
             <input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码（注册至少 8 位）" required />
           </div>
-          <p id="auth-hint" class="field-hint hidden">新注册账号需经管理员审批激活后方可使用网关与沙箱。</p>
+          <div id="auth-invite-field" class="field hidden">
+            <label for="auth-invite-code">注册激活码</label>
+            <input id="auth-invite-code" name="invite_code" class="mono" type="text" autocomplete="off" spellcheck="false" placeholder="ASG-XXXX-XXXX-XXXX" />
+          </div>
+          <p id="auth-hint" class="field-hint hidden">凭管理员签发的激活码注册后，账号将立即生效。</p>
           <p id="auth-error" class="form-error hidden" role="alert"></p>
           <button type="submit" id="auth-submit" class="btn btn-primary btn-block">登录</button>
         </form>
@@ -59,46 +68,7 @@
     </div>
   </main>
 
-  <!-- 待审批激活视图 -->
-  <main id="view-pending" class="center-screen hidden">
-    <div class="auth-shell">
-      <div class="auth-brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="4" width="18" height="16" rx="3"></rect>
-            <path d="m8 10 3 2-3 2"></path>
-            <path d="M13 14h3"></path>
-          </svg>
-        </div>
-        <div>
-          <h1>Sandbox Gateway</h1>
-          <p class="muted">账号审批状态</p>
-        </div>
-        <button type="button" class="icon-btn js-theme-toggle" title="切换浅色/深色主题" aria-label="切换主题">
-          <span class="theme-icon"></span>
-        </button>
-      </div>
-
-      <section class="card pending-card">
-        <div class="pending-header">
-          <div>
-            <div class="pending-label">当前账号</div>
-            <div id="pending-username" class="pending-user mono">-</div>
-          </div>
-          <span class="badge badge-warning"><span class="dot"></span>等待管理员授权激活</span>
-        </div>
-        <p class="pending-desc">
-          账号已创建并处于待审批状态。管理员在后台批准激活后，即可配置上游模型渠道、签发网关密钥并使用沙箱环境。
-        </p>
-        <div class="pending-actions">
-          <button type="button" id="btn-pending-refresh" class="btn btn-primary">刷新状态</button>
-          <button type="button" id="btn-pending-logout" class="btn btn-ghost">退出登录</button>
-        </div>
-      </section>
-    </div>
-  </main>
-
-  <!-- 已激活主工作台视图 -->
+  <!-- 已登录主工作台视图 -->
   <div id="view-app" class="app-layout hidden">
     <header class="topbar">
       <div class="topbar-inner">
@@ -117,10 +87,7 @@
           <nav class="nav-tabs" aria-label="主功能导航">
             <button type="button" class="nav-tab active" data-tab="channels">上游与密钥</button>
             <button type="button" class="nav-tab" data-tab="sandboxes">沙箱环境</button>
-            <button type="button" id="nav-tab-admin" class="nav-tab hidden" data-tab="admin">
-              用户审批
-              <span id="admin-pending-badge" class="count-pill hidden">0</span>
-            </button>
+            <button type="button" id="nav-tab-admin" class="nav-tab hidden" data-tab="admin">用户与激活码</button>
           </nav>
         </div>
 
@@ -227,13 +194,27 @@
         </div>
       </section>
 
-      <!-- 标签页 3：管理员用户审批 -->
+      <!-- 标签页 3：管理员用户与激活码 -->
       <section id="panel-admin" class="tab-panel hidden">
         <div class="panel-card">
           <div class="panel-head">
             <div>
-              <h2>用户审批与配额</h2>
-              <p id="admin-summary" class="panel-sub">待审批账号置顶显示，可一键激活并调整单账号最大并发活跃沙箱数。</p>
+              <h2>注册激活码</h2>
+              <p id="admin-invites-summary" class="panel-sub">签发注册激活码并预设并发沙箱配额，凭有效激活码注册后将直接激活。</p>
+            </div>
+            <div class="panel-head-actions">
+              <button type="button" id="btn-refresh-invites" class="btn btn-secondary btn-sm">刷新</button>
+              <button type="button" id="btn-new-invite" class="btn btn-primary btn-sm">生成激活码</button>
+            </div>
+          </div>
+          <div id="admin-invites-container" class="list-body"></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>已注册用户</h2>
+              <p id="admin-summary" class="panel-sub">查看账号来源激活码、调整并发沙箱配额或切换启用状态。</p>
             </div>
             <button type="button" id="btn-refresh-users" class="btn btn-secondary btn-sm">刷新</button>
           </div>
@@ -370,6 +351,46 @@
     </div>
   </div>
 
+  <!-- 模态框：生成注册激活码 -->
+  <div id="modal-create-invite" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-invite-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modal-invite-title">生成注册激活码</h3>
+        <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
+      </div>
+      <form id="form-create-invite" class="form-stack">
+        <div class="field">
+          <label for="invite-note">备注（可选）</label>
+          <input id="invite-note" type="text" maxlength="128" placeholder="例如：发给朋友" />
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="invite-max-uses">可用次数</label>
+            <input id="invite-max-uses" class="mono" type="number" min="1" max="1000" value="1" required />
+          </div>
+          <div class="field">
+            <label for="invite-quota">分配沙箱并发配额</label>
+            <input id="invite-quota" class="mono" type="number" min="1" max="32" value="3" required />
+          </div>
+        </div>
+        <div class="field">
+          <label for="invite-expires">有效期</label>
+          <select id="invite-expires">
+            <option value="168" selected>7 天</option>
+            <option value="24">24 小时</option>
+            <option value="720">30 天</option>
+            <option value="0">永不过期</option>
+          </select>
+        </div>
+        <p id="invite-form-error" class="form-error hidden" role="alert"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost js-close-modal">取消</button>
+          <button type="submit" id="btn-submit-invite" class="btn btn-primary">生成激活码</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- 模态框：危险操作二次确认 -->
   <div id="modal-confirm" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-confirm-title">
     <div class="modal-card">
@@ -390,5 +411,6 @@
 
   <script src="/static/app.js"></script>
   <script src="/static/envs.js"></script>
+  <script src="/static/admin.js"></script>
 </body>
 </html>

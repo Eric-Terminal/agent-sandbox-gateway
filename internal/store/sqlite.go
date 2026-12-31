@@ -87,9 +87,21 @@ func (s *SQLiteStore) migrate() error {
 			password_hash TEXT NOT NULL,
 			role TEXT NOT NULL,
 			status TEXT NOT NULL,
+			invite_code TEXT NOT NULL DEFAULT '',
 			max_concurrent_sandboxes INTEGER NOT NULL,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS invite_codes (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			code TEXT NOT NULL UNIQUE,
+			note TEXT NOT NULL DEFAULT '',
+			max_uses INTEGER NOT NULL,
+			used_count INTEGER NOT NULL DEFAULT 0,
+			max_concurrent_sandboxes INTEGER NOT NULL,
+			created_by INTEGER NOT NULL,
+			expires_at INTEGER,
+			created_at INTEGER NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS web_sessions (
 			token_hash TEXT PRIMARY KEY,

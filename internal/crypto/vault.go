@@ -171,3 +171,22 @@ func MaskAPIKey(raw string) string {
 	}
 	return raw[:4] + "****" + raw[len(raw)-4:]
 }
+
+// GenerateInviteCode 生成易读无歧义字符集（剔除 0/O/1/I）的高熵分组注册激活码，形如 ASG-XXXX-XXXX-XXXX。
+func GenerateInviteCode() (string, error) {
+	const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	var sb strings.Builder
+	sb.Grow(18)
+	sb.WriteString("ASG-")
+	for i, b := range buf {
+		if i > 0 && i%4 == 0 {
+			sb.WriteByte('-')
+		}
+		sb.WriteByte(alphabet[int(b)%len(alphabet)])
+	}
+	return sb.String(), nil
+}

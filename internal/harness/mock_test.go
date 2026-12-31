@@ -71,6 +71,21 @@ func (r *mockRepo) seedAuth(user model.User, ch model.UpstreamChannel, plainKey 
 func (r *mockRepo) CreateUser(context.Context, string, string, model.UserRole, model.UserStatus, int) (*model.User, error) {
 	return nil, errors.New("未实现")
 }
+func (r *mockRepo) BootstrapFirstAdmin(context.Context, string, string, int) (*model.User, error) {
+	return nil, errors.New("未实现")
+}
+func (r *mockRepo) RegisterUserWithInviteCode(context.Context, string, string, string, time.Time) (*model.User, error) {
+	return nil, errors.New("未实现")
+}
+func (r *mockRepo) CreateInviteCode(context.Context, *model.InviteCode) (*model.InviteCode, error) {
+	return nil, errors.New("未实现")
+}
+func (r *mockRepo) ListInviteCodes(context.Context) ([]model.InviteCode, error) {
+	return nil, nil
+}
+func (r *mockRepo) DeleteInviteCode(context.Context, int64) error {
+	return nil
+}
 func (r *mockRepo) GetUserByUsername(context.Context, string) (*model.User, error) {
 	return nil, store.ErrNotFound
 }

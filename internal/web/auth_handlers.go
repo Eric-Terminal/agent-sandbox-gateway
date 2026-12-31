@@ -15,8 +15,20 @@ import (
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{3,32}$`)
 
 type authCredentialsRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	InviteCode string `json:"invite_code"`
+}
+
+func (s *ConsoleServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
+	count, err := s.repo.CountUsers(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "查询系统初始化状态失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{
+		"needs_setup": count == 0,
+	})
 }
 
 func (s *ConsoleServer) handleRegister(w http.ResponseWriter, r *http.Request) {
@@ -46,12 +58,10 @@ func (s *ConsoleServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := model.RoleUser
-	status := model.StatusPending
-	adminName := strings.TrimSpace(s.cfg.AdminUsername)
-	if count == 0 || (adminName != "" && username == adminName) {
-		role = model.RoleAdmin
-		status = model.StatusActive
+	inviteCode := strings.ToUpper(strings.TrimSpace(req.InviteCode))
+	if count > 0 && inviteCode == "" {
+		writeError(w, http.StatusForbidden, "需要输入有效的注册激活码")
+		return
 	}
 
 	defaultQuota := s.cfg.Sandbox.DefaultMaxConcurrent
@@ -65,14 +75,41 @@ func (s *ConsoleServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.repo.CreateUser(r.Context(), username, passwordHash, role, status, defaultQuota)
-	if err != nil {
-		if errors.Is(err, store.ErrAlreadyExists) {
-			writeError(w, http.StatusConflict, "该用户名已被注册")
+	var user *model.User
+	needInvite := count > 0
+	if !needInvite {
+		user, err = s.repo.BootstrapFirstAdmin(r.Context(), username, passwordHash, defaultQuota)
+		if err != nil {
+			// 若并发初始化时已有首个管理员落库，则无缝退回激活码校验分支。
+			if errors.Is(err, store.ErrBootstrapClosed) {
+				needInvite = true
+			} else if errors.Is(err, store.ErrAlreadyExists) {
+				writeError(w, http.StatusConflict, "用户名已被占用")
+				return
+			} else {
+				writeError(w, http.StatusInternalServerError, "初始化管理员账号失败")
+				return
+			}
+		}
+	}
+
+	if needInvite {
+		if inviteCode == "" {
+			writeError(w, http.StatusForbidden, "需要输入有效的注册激活码")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "创建账号失败")
-		return
+		user, err = s.repo.RegisterUserWithInviteCode(r.Context(), username, passwordHash, inviteCode, time.Now().UTC())
+		if err != nil {
+			switch {
+			case errors.Is(err, store.ErrInvalidInviteCode):
+				writeError(w, http.StatusForbidden, "激活码无效、已过期或已达使用次数上限")
+			case errors.Is(err, store.ErrAlreadyExists):
+				writeError(w, http.StatusConflict, "用户名已被占用")
+			default:
+				writeError(w, http.StatusInternalServerError, "创建账号失败")
+			}
+			return
+		}
 	}
 
 	if err := s.createSessionAndSetCookie(w, r, user.ID); err != nil {

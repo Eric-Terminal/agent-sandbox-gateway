@@ -99,7 +99,7 @@ html, body {
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* 认证与待审批卡片 */
+/* 认证与首次初始化卡片 */
 .auth-shell {
   width: 100%;
   max-width: 420px;
@@ -162,19 +162,15 @@ html, body {
 }
 .segmented-btn.active { background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm); }
 
-.pending-card { display: flex; flex-direction: column; gap: 16px; }
-.pending-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--border);
+.setup-header {
+  margin-bottom: 18px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  border-left: 3px solid var(--accent);
 }
-.pending-label { font-size: 12px; color: var(--text-muted); }
-.pending-user { font-size: 16px; font-weight: 600; margin-top: 2px; }
-.pending-desc { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.65; }
-.pending-actions { display: flex; gap: 10px; }
+.setup-header h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.setup-header p { margin: 4px 0 0; font-size: 12px; color: var(--text-secondary); line-height: 1.55; }
 
 /* 顶部导航栏 */
 .topbar {
@@ -219,16 +215,6 @@ html, body {
 }
 .nav-tab:hover { background: var(--bg-subtle); color: var(--text-primary); }
 .nav-tab.active { background: var(--accent-soft); color: var(--accent); }
-
-.count-pill {
-  background: var(--warning);
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  padding: 3px 6px;
-  border-radius: 999px;
-}
 
 .user-chip {
   display: inline-flex;
@@ -297,6 +283,7 @@ html, body {
   flex-wrap: wrap;
 }
 .panel-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.panel-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .panel-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .panel-sub { margin: 3px 0 0; font-size: 12px; color: var(--text-muted); }
 
@@ -313,7 +300,6 @@ html, body {
   flex-wrap: wrap;
 }
 .row-item:last-child { border-bottom: 0; }
-.row-item.row-highlight { background: var(--warning-soft); }
 .row-main { display: flex; flex-direction: column; gap: 5px; min-width: 220px; flex: 1; }
 .row-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .row-title { font-weight: 600; font-size: 14px; }
@@ -329,6 +315,16 @@ html, body {
   border-radius: 5px;
   color: var(--text-primary);
   word-break: break-all;
+}
+
+.invite-code-chip {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 3px 9px;
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
 }
 
 .quota-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); }
@@ -364,6 +360,7 @@ html, body {
 
 /* 表单与按钮 */
 .form-stack { display: flex; flex-direction: column; gap: 14px; }
+.form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field label { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
 .field input, .field select {
@@ -602,5 +599,6 @@ html, body {
   .env-ref-summary { padding: 10px 14px; }
   .env-ref-body { padding: 0 14px 14px; }
   .env-ref-grid { grid-template-columns: 1fr; }
+  .form-grid-2 { grid-template-columns: 1fr; }
   .config-value-row { flex-direction: column; align-items: stretch; }
 }

@@ -10,21 +10,32 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("记录不存在")
-	ErrAlreadyExists = errors.New("记录已存在")
-	ErrUnauthorized  = errors.New("凭证无效或已过期")
-	ErrUserNotActive = errors.New("账号尚未激活或已被禁用")
+	ErrNotFound          = errors.New("记录不存在")
+	ErrAlreadyExists     = errors.New("记录已存在")
+	ErrUnauthorized      = errors.New("凭证无效或已过期")
+	ErrUserNotActive     = errors.New("账号尚未激活或已被禁用")
+	ErrBootstrapClosed   = errors.New("系统已完成初始化，请使用激活码注册")
+	ErrInvalidInviteCode = errors.New("激活码无效、已过期或已达使用次数上限")
 )
 
-// Repository 定义账号、Web 会话、上游渠道、网关 Key、沙箱账本与多轮轨迹的数据访问接口。
+// Repository 定义账号、激活码、Web 会话、上游渠道、网关 Key、沙箱账本与多轮轨迹的数据访问接口。
 type Repository interface {
-	// 用户与审批管理
+	// 用户、首管理员初始化与激活码核销注册
 	CreateUser(ctx context.Context, username, passwordHash string, role model.UserRole, status model.UserStatus, maxSandboxes int) (*model.User, error)
+	// BootstrapFirstAdmin 在单事务内仅当 users 表为空时创建首个管理员账号；若已存在任何用户则返回 ErrBootstrapClosed。
+	BootstrapFirstAdmin(ctx context.Context, username, passwordHash string, maxSandboxes int) (*model.User, error)
+	// RegisterUserWithInviteCode 在单事务内原子校验并扣减激活码可用次数，直接创建 active 状态的普通用户（若用户名冲突则回滚不扣次数）。
+	RegisterUserWithInviteCode(ctx context.Context, username, passwordHash, inviteCode string, now time.Time) (*model.User, error)
 	GetUserByUsername(ctx context.Context, username string) (*model.User, error)
 	GetUserByID(ctx context.Context, id int64) (*model.User, error)
 	CountUsers(ctx context.Context) (int, error)
 	ListUsers(ctx context.Context) ([]model.User, error)
 	UpdateUserStatusAndQuota(ctx context.Context, userID int64, status model.UserStatus, maxSandboxes int) error
+
+	// 注册激活码管理
+	CreateInviteCode(ctx context.Context, invite *model.InviteCode) (*model.InviteCode, error)
+	ListInviteCodes(ctx context.Context) ([]model.InviteCode, error)
+	DeleteInviteCode(ctx context.Context, inviteID int64) error
 
 	// Web 登录会话管理 (存储随机 Session Token 的 SHA-256 哈希)
 	CreateWebSession(ctx context.Context, tokenHash string, userID int64, expiresAt time.Time) error

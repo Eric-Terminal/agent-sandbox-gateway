@@ -21,16 +21,30 @@ const (
 	StatusDisabled UserStatus = "disabled"
 )
 
-// User 表示注册账号及其管理员审批状态与并发沙箱配额。
+// User 表示注册账号及其状态、来源激活码与并发沙箱配额。
 type User struct {
 	ID                     int64      `json:"id"`
 	Username               string     `json:"username"`
 	PasswordHash           string     `json:"-"`
 	Role                   UserRole   `json:"role"`
 	Status                 UserStatus `json:"status"`
+	InviteCode             string     `json:"invite_code,omitempty"`
 	MaxConcurrentSandboxes int        `json:"max_concurrent_sandboxes"`
 	CreatedAt              time.Time  `json:"created_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
+}
+
+// InviteCode 表示管理员签发的注册激活码（支持限次核销、过期时间与预设并发沙箱配额）。
+type InviteCode struct {
+	ID                     int64      `json:"id"`
+	Code                   string     `json:"code"`
+	Note                   string     `json:"note"`
+	MaxUses                int        `json:"max_uses"`
+	UsedCount              int        `json:"used_count"`
+	MaxConcurrentSandboxes int        `json:"max_concurrent_sandboxes"`
+	CreatedBy              int64      `json:"created_by"`
+	ExpiresAt              *time.Time `json:"expires_at,omitempty"`
+	CreatedAt              time.Time  `json:"created_at"`
 }
 
 // UpstreamChannel 表示用户自行配置的第三方或官方大模型上游渠道（API Key 经 AES-256-GCM 加密存储）。

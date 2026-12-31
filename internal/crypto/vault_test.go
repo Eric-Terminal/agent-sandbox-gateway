@@ -219,3 +219,46 @@ func TestMaskAPIKey(t *testing.T) {
 		t.Fatalf("长密钥掩码错误: got %q, want %q", got, "sk-p****abcd")
 	}
 }
+
+func TestGenerateInviteCode(t *testing.T) {
+	const (
+		allowedChars = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+		ambiguous    = "0O1I"
+		sampleCount  = 200
+	)
+
+	seen := make(map[string]struct{}, sampleCount)
+	for i := 0; i < sampleCount; i++ {
+		code, err := GenerateInviteCode()
+		if err != nil {
+			t.Fatalf("第 %d 次生成激活码失败: %v", i+1, err)
+		}
+
+		// 格式必须为 ASG-XXXX-XXXX-XXXX（总长 18）
+		if len(code) != 18 {
+			t.Fatalf("激活码长度不符: got %d (%q), want 18", len(code), code)
+		}
+		parts := strings.Split(code, "-")
+		if len(parts) != 4 || parts[0] != "ASG" {
+			t.Fatalf("激活码分组格式不符: %q", code)
+		}
+		for idx := 1; idx < 4; idx++ {
+			if len(parts[idx]) != 4 {
+				t.Fatalf("激活码第 %d 组长度不为 4: %q", idx, code)
+			}
+			for _, ch := range parts[idx] {
+				if strings.ContainsRune(ambiguous, ch) {
+					t.Fatalf("激活码包含易混字符 %q: %q", ch, code)
+				}
+				if !strings.ContainsRune(allowedChars, ch) {
+					t.Fatalf("激活码包含非预期字符 %q: %q", ch, code)
+				}
+			}
+		}
+
+		if _, exists := seen[code]; exists {
+			t.Fatalf("生成了重复激活码: %q", code)
+		}
+		seen[code] = struct{}{}
+	}
+}

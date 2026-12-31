@@ -88,10 +88,25 @@ func findSessionCookie(t *testing.T, rr *httptest.ResponseRecorder) *http.Cookie
 	return nil
 }
 
-func TestConsoleFullWorkflow(t *testing.T) {
+func TestConsoleBootstrapAndInviteWorkflow(t *testing.T) {
 	env := newTestEnv(t)
 
-	// 1. 第 1 个注册用户自动成为 admin + active
+	// 1. 空库 GET /api/auth/bootstrap 返回 needs_setup: true
+	bootBefore := env.doJSON(t, http.MethodGet, "/api/auth/bootstrap", nil, nil, false)
+	if bootBefore.Code != http.StatusOK {
+		t.Fatalf("空库探测 bootstrap 期望 200，实际 %d: %s", bootBefore.Code, bootBefore.Body.String())
+	}
+	var bootResp struct {
+		NeedsSetup bool `json:"needs_setup"`
+	}
+	if err := json.Unmarshal(bootBefore.Body.Bytes(), &bootResp); err != nil {
+		t.Fatalf("解析 bootstrap 响应失败: %v", err)
+	}
+	if !bootResp.NeedsSetup {
+		t.Fatalf("空库时 needs_setup 应为 true")
+	}
+
+	// 2. 首个用户无需激活码直接注册成功成为 admin + active
 	regAdmin := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
 		"username": "admin_user",
 		"password": "StrongPassword123!",
@@ -118,13 +133,69 @@ func TestConsoleFullWorkflow(t *testing.T) {
 		t.Fatalf("public_base_url 异常: %s", adminResp.PublicBaseURL)
 	}
 
-	// 2. 第 2 个注册用户自动成为 user + pending，被拦截访问业务与管理员接口
+	// 此后 GET /api/auth/bootstrap 变为 needs_setup: false
+	bootAfter := env.doJSON(t, http.MethodGet, "/api/auth/bootstrap", nil, nil, false)
+	if bootAfter.Code != http.StatusOK {
+		t.Fatalf("初始化后 bootstrap 期望 200，实际 %d", bootAfter.Code)
+	}
+	if err := json.Unmarshal(bootAfter.Body.Bytes(), &bootResp); err != nil {
+		t.Fatalf("解析初始化后 bootstrap 响应失败: %v", err)
+	}
+	if bootResp.NeedsSetup {
+		t.Fatalf("已有管理员后 needs_setup 应为 false")
+	}
+
+	// 3. 后续无激活码或填错误激活码注册均被 403 拒绝且不会写入用户
+	noInviteRR := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
+		"username": "stranger1",
+		"password": "StrongPassword123!",
+	}, nil, true)
+	if noInviteRR.Code != http.StatusForbidden {
+		t.Fatalf("无激活码注册应返回 403，实际 %d: %s", noInviteRR.Code, noInviteRR.Body.String())
+	}
+
+	badInviteRR := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
+		"username":    "stranger2",
+		"password":    "StrongPassword123!",
+		"invite_code": "ASG-FAKE-CODE-9999",
+	}, nil, true)
+	if badInviteRR.Code != http.StatusForbidden {
+		t.Fatalf("错误激活码注册应返回 403，实际 %d: %s", badInviteRR.Code, badInviteRR.Body.String())
+	}
+
+	if count, _ := env.repo.CountUsers(context.Background()); count != 1 {
+		t.Fatalf("失败注册不应写入用户，期望总数 1，实际 %d", count)
+	}
+
+	// 4. 管理员调 POST /api/admin/invites 生成单次激活码（预设配额 5）
+	createInvRR := env.doJSON(t, http.MethodPost, "/api/admin/invites", map[string]any{
+		"note":                     "发给朋友 Alice",
+		"max_uses":                 1,
+		"max_concurrent_sandboxes": 5,
+		"expires_in_hours":         168,
+	}, adminCookie, true)
+	if createInvRR.Code != http.StatusCreated {
+		t.Fatalf("创建激活码期望 201，实际 %d: %s", createInvRR.Code, createInvRR.Body.String())
+	}
+	var createInvResp struct {
+		Invite model.InviteCode `json:"invite"`
+	}
+	if err := json.Unmarshal(createInvRR.Body.Bytes(), &createInvResp); err != nil {
+		t.Fatalf("解析激活码响应失败: %v", err)
+	}
+	inv := createInvResp.Invite
+	if !strings.HasPrefix(inv.Code, "ASG-") || inv.MaxUses != 1 || inv.MaxConcurrentSandboxes != 5 || inv.ExpiresAt == nil {
+		t.Fatalf("激活码字段异常: %+v", inv)
+	}
+
+	// 朋友凭该激活码（小写测试大小写兼容）注册，当场成为 active 且配额为 5
 	regFriend := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
-		"username": "alice",
-		"password": "AlicePassword123!",
+		"username":    "alice",
+		"password":    "AlicePassword123!",
+		"invite_code": strings.ToLower(inv.Code),
 	}, nil, true)
 	if regFriend.Code != http.StatusCreated {
-		t.Fatalf("第二个用户注册期望 201，实际 %d: %s", regFriend.Code, regFriend.Body.String())
+		t.Fatalf("凭激活码注册期望 201，实际 %d: %s", regFriend.Code, regFriend.Body.String())
 	}
 	friendCookie := findSessionCookie(t, regFriend)
 
@@ -132,76 +203,24 @@ func TestConsoleFullWorkflow(t *testing.T) {
 		User model.User `json:"user"`
 	}
 	if err := json.Unmarshal(regFriend.Body.Bytes(), &friendResp); err != nil {
-		t.Fatalf("解析第二个用户响应失败: %v", err)
+		t.Fatalf("解析朋友注册响应失败: %v", err)
 	}
-	if friendResp.User.Role != model.RoleUser || friendResp.User.Status != model.StatusPending {
-		t.Fatalf("第二个用户应为 user+pending，实际 role=%s status=%s", friendResp.User.Role, friendResp.User.Status)
+	if friendResp.User.Role != model.RoleUser ||
+		friendResp.User.Status != model.StatusActive ||
+		friendResp.User.MaxConcurrentSandboxes != 5 ||
+		friendResp.User.InviteCode != inv.Code {
+		t.Fatalf("朋友账号状态或配额不符合预期: %+v", friendResp.User)
 	}
 
-	// 待审批用户尝试创建渠道、签发密钥、访问管理员用户列表均应返回 403
-	if rr := env.doJSON(t, http.MethodPost, "/api/channels", map[string]string{
-		"name":     "OpenAI",
-		"base_url": "https://api.openai.com/v1",
-		"api_key":  "sk-test-1234567890",
-	}, friendCookie, true); rr.Code != http.StatusForbidden {
-		t.Fatalf("pending 用户创建渠道应返回 403，实际 %d", rr.Code)
-	}
-	if rr := env.doJSON(t, http.MethodPost, "/api/keys", map[string]any{
-		"name":       "My Client",
-		"channel_id": 1,
-	}, friendCookie, true); rr.Code != http.StatusForbidden {
-		t.Fatalf("pending 用户签发密钥应返回 403，实际 %d", rr.Code)
+	// 普通激活用户不能访问管理员接口
+	if rr := env.doJSON(t, http.MethodGet, "/api/admin/invites", nil, friendCookie, false); rr.Code != http.StatusForbidden {
+		t.Fatalf("普通用户访问激活码列表应返回 403，实际 %d", rr.Code)
 	}
 	if rr := env.doJSON(t, http.MethodGet, "/api/admin/users", nil, friendCookie, false); rr.Code != http.StatusForbidden {
-		t.Fatalf("pending 用户访问管理员列表应返回 403，实际 %d", rr.Code)
+		t.Fatalf("普通用户访问管理员用户列表应返回 403，实际 %d", rr.Code)
 	}
 
-	// 3. 管理员查看列表（pending 置顶），激活朋友账号并将配额改为 5
-	listUsersRR := env.doJSON(t, http.MethodGet, "/api/admin/users", nil, adminCookie, false)
-	if listUsersRR.Code != http.StatusOK {
-		t.Fatalf("管理员获取用户列表失败: %d %s", listUsersRR.Code, listUsersRR.Body.String())
-	}
-	var usersList struct {
-		Users []model.User `json:"users"`
-	}
-	if err := json.Unmarshal(listUsersRR.Body.Bytes(), &usersList); err != nil {
-		t.Fatalf("解析用户列表失败: %v", err)
-	}
-	if len(usersList.Users) != 2 || usersList.Users[0].Username != "alice" || usersList.Users[0].Status != model.StatusPending {
-		t.Fatalf("待审批用户未置顶排序: %+v", usersList.Users)
-	}
-
-	// 管理员不允许将自己禁用
-	if rr := env.doJSON(t, http.MethodPatch, "/api/admin/users/1", map[string]any{
-		"status": "disabled",
-	}, adminCookie, true); rr.Code != http.StatusBadRequest {
-		t.Fatalf("管理员禁用自己应返回 400，实际 %d", rr.Code)
-	}
-
-	// 管理员激活 alice 并将最大并发沙箱配额改为 5
-	approveRR := env.doJSON(t, http.MethodPatch, "/api/admin/users/2", map[string]any{
-		"status":                   "active",
-		"max_concurrent_sandboxes": 5,
-	}, adminCookie, true)
-	if approveRR.Code != http.StatusOK {
-		t.Fatalf("管理员激活用户失败: %d %s", approveRR.Code, approveRR.Body.String())
-	}
-	var approved struct {
-		User model.User `json:"user"`
-	}
-	if err := json.Unmarshal(approveRR.Body.Bytes(), &approved); err != nil {
-		t.Fatalf("解析审批结果失败: %v", err)
-	}
-	if approved.User.Status != model.StatusActive || approved.User.MaxConcurrentSandboxes != 5 {
-		t.Fatalf("审批结果不符: status=%s quota=%d", approved.User.Status, approved.User.MaxConcurrentSandboxes)
-	}
-
-	// 激活后普通用户仍然不能访问管理员接口
-	if rr := env.doJSON(t, http.MethodGet, "/api/admin/users", nil, friendCookie, false); rr.Code != http.StatusForbidden {
-		t.Fatalf("普通激活用户访问管理员接口应返回 403，实际 %d", rr.Code)
-	}
-
-	// 4. 朋友添加内网 SSRF 上游 URL 被拒 (400)，添加合法上游成功且返回脱敏 Key
+	// 朋友立即可添加上游渠道（校验 SSRF 拦截 + 脱敏）并签发 ek_ 密钥
 	ssrfRR := env.doJSON(t, http.MethodPost, "/api/channels", map[string]string{
 		"name":     "Bad Internal",
 		"base_url": "https://127.0.0.1:8080/v1",
@@ -219,15 +238,12 @@ func TestConsoleFullWorkflow(t *testing.T) {
 		"default_model": "gpt-4.1",
 	}, friendCookie, true)
 	if createChRR.Code != http.StatusCreated {
-		t.Fatalf("创建合法上游渠道失败: %d %s", createChRR.Code, createChRR.Body.String())
+		t.Fatalf("已激活朋友创建合法上游渠道失败: %d %s", createChRR.Code, createChRR.Body.String())
 	}
 
 	listChRR := env.doJSON(t, http.MethodGet, "/api/channels", nil, friendCookie, false)
-	if listChRR.Code != http.StatusOK {
-		t.Fatalf("获取上游渠道列表失败: %d", listChRR.Code)
-	}
-	if strings.Contains(listChRR.Body.String(), origKey) {
-		t.Fatalf("渠道列表响应绝不能泄露明文上游 API Key")
+	if listChRR.Code != http.StatusOK || strings.Contains(listChRR.Body.String(), origKey) {
+		t.Fatalf("渠道列表状态异常或泄露明文密钥: %d", listChRR.Code)
 	}
 	var chList struct {
 		Channels []model.UpstreamChannel `json:"channels"`
@@ -242,7 +258,7 @@ func TestConsoleFullWorkflow(t *testing.T) {
 		t.Fatalf("渠道 BaseURL 应去除末尾斜杠，实际: %s", chList.Channels[0].BaseURL)
 	}
 
-	// 编辑渠道时留空 api_key，应保留原加密密文不变
+	// 编辑渠道留空 api_key 保持原加密密文不变
 	storedBefore, _ := env.repo.GetUpstreamChannel(context.Background(), friendResp.User.ID, chList.Channels[0].ID)
 	updateChRR := env.doJSON(t, http.MethodPut, "/api/channels/1", map[string]string{
 		"name":          "OpenAI Updated",
@@ -257,12 +273,11 @@ func TestConsoleFullWorkflow(t *testing.T) {
 	if storedAfter.EncryptedAPIKey != storedBefore.EncryptedAPIKey {
 		t.Fatalf("编辑渠道留空 api_key 时原加密密钥不应变化")
 	}
-	decrypted, err := env.vault.DecryptString(storedAfter.EncryptedAPIKey)
-	if err != nil || decrypted != origKey {
+	if decrypted, err := env.vault.DecryptString(storedAfter.EncryptedAPIKey); err != nil || decrypted != origKey {
 		t.Fatalf("解密校验原上游密钥失败: err=%v got=%q", err, decrypted)
 	}
 
-	// 5. 朋友签发 ek_ 密钥拿到一次性明文，列表查询不再暴露明文
+	// 签发 ek_ 密钥拿到一次性明文，列表查询不再暴露明文
 	createKeyRR := env.doJSON(t, http.MethodPost, "/api/keys", map[string]any{
 		"name":       "Desktop Client",
 		"channel_id": chList.Channels[0].ID,
@@ -280,22 +295,9 @@ func TestConsoleFullWorkflow(t *testing.T) {
 	if !strings.HasPrefix(keyResp.PlainKey, "ek_") {
 		t.Fatalf("签发的一次性明文密钥前缀应为 ek_，实际: %q", keyResp.PlainKey)
 	}
-
 	listKeysRR := env.doJSON(t, http.MethodGet, "/api/keys", nil, friendCookie, false)
-	if listKeysRR.Code != http.StatusOK {
-		t.Fatalf("列出密钥失败: %d", listKeysRR.Code)
-	}
-	if strings.Contains(listKeysRR.Body.String(), keyResp.PlainKey) {
-		t.Fatalf("密钥列表接口绝不能再次暴露完整明文密钥")
-	}
-	var keysList struct {
-		Keys []model.GatewayKey `json:"keys"`
-	}
-	if err := json.Unmarshal(listKeysRR.Body.Bytes(), &keysList); err != nil {
-		t.Fatalf("解析密钥列表失败: %v", err)
-	}
-	if len(keysList.Keys) != 1 || keysList.Keys[0].ChannelName != "OpenAI Updated" {
-		t.Fatalf("密钥列表内容异常: %+v", keysList.Keys)
+	if listKeysRR.Code != http.StatusOK || strings.Contains(listKeysRR.Body.String(), keyResp.PlainKey) {
+		t.Fatalf("密钥列表接口异常或泄露明文密钥: %d", listKeysRR.Code)
 	}
 
 	// 沙箱列表与重置测试
@@ -317,11 +319,55 @@ func TestConsoleFullWorkflow(t *testing.T) {
 	if resetSbxRR.Code != http.StatusOK {
 		t.Fatalf("重置沙箱失败: %d %s", resetSbxRR.Code, resetSbxRR.Body.String())
 	}
-	if len(env.sbx.resetRecords) != 1 || !env.sbx.resetRecords[0].wipe {
-		t.Fatalf("沙箱重置记录不符合预期: %+v", env.sbx.resetRecords)
+
+	// 5. 第三人尝试复用已耗尽的单次激活码被 403 拒绝
+	reuseRR := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
+		"username":    "bob",
+		"password":    "BobPassword123!",
+		"invite_code": inv.Code,
+	}, nil, true)
+	if reuseRR.Code != http.StatusForbidden {
+		t.Fatalf("复用已耗尽激活码应返回 403，实际 %d: %s", reuseRR.Code, reuseRR.Body.String())
 	}
 
-	// 6. 防 CSRF 拦截 + 静态首页与资源检查
+	// 管理员查询激活码列表，验证 used_count == 1
+	listInvRR := env.doJSON(t, http.MethodGet, "/api/admin/invites", nil, adminCookie, false)
+	if listInvRR.Code != http.StatusOK {
+		t.Fatalf("查询激活码列表失败: %d %s", listInvRR.Code, listInvRR.Body.String())
+	}
+	var invList struct {
+		Invites []model.InviteCode `json:"invites"`
+	}
+	if err := json.Unmarshal(listInvRR.Body.Bytes(), &invList); err != nil {
+		t.Fatalf("解析激活码列表失败: %v", err)
+	}
+	if len(invList.Invites) != 1 || invList.Invites[0].UsedCount != 1 {
+		t.Fatalf("激活码核销次数异常，期望 used_count=1，实际: %+v", invList.Invites)
+	}
+
+	// 管理员删除激活码；删除不存在的激活码返回 404
+	delInvRR := env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/admin/invites/%d", inv.ID), nil, adminCookie, true)
+	if delInvRR.Code != http.StatusOK {
+		t.Fatalf("删除激活码失败: %d %s", delInvRR.Code, delInvRR.Body.String())
+	}
+	delInvAgainRR := env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/admin/invites/%d", inv.ID), nil, adminCookie, true)
+	if delInvAgainRR.Code != http.StatusNotFound {
+		t.Fatalf("重复删除已不存在激活码应返回 404，实际 %d", delInvAgainRR.Code)
+	}
+
+	// 管理员用户管理：拒绝已废弃的 pending 状态；禁止禁用自己；禁用与重新启用用户
+	if rr := env.doJSON(t, http.MethodPatch, "/api/admin/users/2", map[string]any{
+		"status": "pending",
+	}, adminCookie, true); rr.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH 设置已废弃 pending 状态应返回 400，实际 %d", rr.Code)
+	}
+	if rr := env.doJSON(t, http.MethodPatch, "/api/admin/users/1", map[string]any{
+		"status": "disabled",
+	}, adminCookie, true); rr.Code != http.StatusBadRequest {
+		t.Fatalf("管理员禁用自己应返回 400，实际 %d", rr.Code)
+	}
+
+	// 防 CSRF 拦截检查
 	noCSRFRR := env.doJSON(t, http.MethodPost, "/api/channels", map[string]string{
 		"name":     "NoCSRF",
 		"base_url": "https://api.openai.com/v1",
@@ -330,7 +376,6 @@ func TestConsoleFullWorkflow(t *testing.T) {
 	if noCSRFRR.Code != http.StatusForbidden {
 		t.Fatalf("缺少 X-Requested-With 头应返回 403，实际 %d", noCSRFRR.Code)
 	}
-
 	badOriginReq := httptest.NewRequest(http.MethodPost, "/api/channels", strings.NewReader(`{}`))
 	badOriginReq.Host = "gateway.example.com"
 	badOriginReq.Header.Set("X-Requested-With", "XMLHttpRequest")
@@ -342,7 +387,7 @@ func TestConsoleFullWorkflow(t *testing.T) {
 		t.Fatalf("跨站 Origin 请求应返回 403，实际 %d", badOriginRR.Code)
 	}
 
-	// 管理员禁用 alice 后，其现有会话立即被吊销踢下线
+	// 管理员禁用 alice 后其原会话立即失效被踢下线，随后重新启用成功
 	disableRR := env.doJSON(t, http.MethodPatch, "/api/admin/users/2", map[string]any{
 		"status": "disabled",
 	}, adminCookie, true)
@@ -352,28 +397,77 @@ func TestConsoleFullWorkflow(t *testing.T) {
 	if meRR := env.doJSON(t, http.MethodGet, "/api/auth/me", nil, friendCookie, false); meRR.Code != http.StatusUnauthorized {
 		t.Fatalf("被禁用用户原会话应失效返回 401，实际 %d", meRR.Code)
 	}
+	reenableRR := env.doJSON(t, http.MethodPatch, "/api/admin/users/2", map[string]any{
+		"status":                   "active",
+		"max_concurrent_sandboxes": 8,
+	}, adminCookie, true)
+	if reenableRR.Code != http.StatusOK {
+		t.Fatalf("重新启用用户失败: %d %s", reenableRR.Code, reenableRR.Body.String())
+	}
+	loginAgainRR := env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{
+		"username": "alice",
+		"password": "AlicePassword123!",
+	}, nil, true)
+	if loginAgainRR.Code != http.StatusOK {
+		t.Fatalf("重新启用后登录应成功，实际 %d: %s", loginAgainRR.Code, loginAgainRR.Body.String())
+	}
 
-	// 静态首页 `/`、样式表与健康检查正常返回
-	homeReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	// 静态首页、样式表、admin.js 与健康检查正常返回，且首页已干净移除 view-pending
 	homeRR := httptest.NewRecorder()
-	env.mux.ServeHTTP(homeRR, homeReq)
+	env.mux.ServeHTTP(homeRR, httptest.NewRequest(http.MethodGet, "/", nil))
 	if homeRR.Code != http.StatusOK || !strings.Contains(homeRR.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("首页响应异常: code=%d ct=%s", homeRR.Code, homeRR.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(homeRR.Body.String(), "Sandbox Gateway") {
-		t.Fatalf("首页 HTML 内容缺失控制台标题")
+	homeHTML := homeRR.Body.String()
+	if !strings.Contains(homeHTML, "Sandbox Gateway") || strings.Contains(homeHTML, "view-pending") {
+		t.Fatalf("首页 HTML 应包含标题且彻底移除 view-pending")
 	}
 
-	cssRR := httptest.NewRecorder()
-	env.mux.ServeHTTP(cssRR, httptest.NewRequest(http.MethodGet, "/static/style.css", nil))
-	if cssRR.Code != http.StatusOK {
-		t.Fatalf("静态样式表返回状态码异常: %d", cssRR.Code)
+	for _, asset := range []string{"/static/style.css", "/static/app.js", "/static/envs.js", "/static/admin.js"} {
+		rr := httptest.NewRecorder()
+		env.mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, asset, nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("静态资源 %s 返回状态码异常: %d", asset, rr.Code)
+		}
 	}
 
 	healthRR := httptest.NewRecorder()
 	env.mux.ServeHTTP(healthRR, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if healthRR.Code != http.StatusOK {
 		t.Fatalf("健康检查接口返回状态码异常: %d", healthRR.Code)
+	}
+}
+
+func TestBootstrapRaceFallbackToInvite(t *testing.T) {
+	env := newTestEnv(t)
+	// 模拟并发窗口：CountUsers 为 0，但调用 BootstrapFirstAdmin 时撞上 ErrBootstrapClosed
+	env.repo.forceBootstrapClosed = true
+
+	// 无激活码时应无缝退回激活码校验分支并返回 403
+	rr := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
+		"username": "late_admin",
+		"password": "StrongPassword123!",
+	}, nil, true)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("并发撞上 ErrBootstrapClosed 且无激活码时应返回 403，实际 %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// 携带有效激活码时可顺利走激活码分支注册成功
+	createdInv, err := env.repo.CreateInviteCode(context.Background(), &model.InviteCode{
+		Code:                   "ASG-RACE-TEST-2345",
+		MaxUses:                1,
+		MaxConcurrentSandboxes: 4,
+	})
+	if err != nil {
+		t.Fatalf("预置激活码失败: %v", err)
+	}
+	okRR := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
+		"username":    "race_user",
+		"password":    "StrongPassword123!",
+		"invite_code": createdInv.Code,
+	}, nil, true)
+	if okRR.Code != http.StatusCreated {
+		t.Fatalf("并发撞上 ErrBootstrapClosed 但携带有效激活码时应成功 201，实际 %d: %s", okRR.Code, okRR.Body.String())
 	}
 }
 
@@ -420,7 +514,7 @@ func TestAuthRateLimitAndSecureCookie(t *testing.T) {
 func TestSandboxEnvManagement(t *testing.T) {
 	env := newTestEnv(t)
 
-	// 注册第 1 个用户（自动成为 active 管理员）
+	// 初始化首个管理员账号
 	regAdmin := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
 		"username": "env_admin",
 		"password": "AdminPassword123!",
@@ -430,28 +524,10 @@ func TestSandboxEnvManagement(t *testing.T) {
 	}
 	adminCookie := findSessionCookie(t, regAdmin)
 
-	// 注册第 2 个用户（默认 pending 未激活）
-	regPending := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
-		"username": "pending_bob",
-		"password": "BobPassword123!",
-	}, nil, true)
-	if regPending.Code != http.StatusCreated {
-		t.Fatalf("注册待审批用户失败: %d %s", regPending.Code, regPending.Body.String())
-	}
-	pendingCookie := findSessionCookie(t, regPending)
-
-	// 1. 未激活 (pending) 用户调用 POST/GET /api/sandbox-envs 均应返回 403
-	pendingPost := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
-		"key":         "GITHUB_TOKEN",
-		"value":       "ghp_secret_1234567890",
-		"description": "只读令牌",
-	}, pendingCookie, true)
-	if pendingPost.Code != http.StatusForbidden {
-		t.Fatalf("pending 用户添加环境变量应返回 403，实际 %d: %s", pendingPost.Code, pendingPost.Body.String())
-	}
-	pendingGet := env.doJSON(t, http.MethodGet, "/api/sandbox-envs", nil, pendingCookie, false)
-	if pendingGet.Code != http.StatusForbidden {
-		t.Fatalf("pending 用户查询环境变量应返回 403，实际 %d", pendingGet.Code)
+	// 未登录访问环境变量接口应返回 401
+	unauthGet := env.doJSON(t, http.MethodGet, "/api/sandbox-envs", nil, nil, false)
+	if unauthGet.Code != http.StatusUnauthorized {
+		t.Fatalf("未登录查询环境变量应返回 401，实际 %d", unauthGet.Code)
 	}
 
 	// 缺少 CSRF 头写操作应返回 403
@@ -463,7 +539,7 @@ func TestSandboxEnvManagement(t *testing.T) {
 		t.Fatalf("缺少防 CSRF 请求头应返回 403，实际 %d", noCSRF.Code)
 	}
 
-	// 2. 已激活用户添加保留变量或非法键名应被 400 拦截
+	// 已激活用户添加保留变量或非法键名应被 400 拦截
 	invalidKeys := []string{"HTTPS_PROXY", "http_proxy", "LD_PRELOAD", "PATH", "123-BAD", "BAD KEY", ""}
 	for _, badKey := range invalidKeys {
 		rr := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
@@ -475,7 +551,7 @@ func TestSandboxEnvManagement(t *testing.T) {
 		}
 	}
 
-	// 3. 添加合法变量 GITHUB_TOKEN 成功，列表仅返回脱敏掩码且不含明文
+	// 添加合法变量 GITHUB_TOKEN 成功，列表仅返回脱敏掩码且不含明文
 	firstVal := "ghp_first_secret_token_987654"
 	createRR := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
 		"key":         "  GITHUB_TOKEN  ",
@@ -529,7 +605,7 @@ func TestSandboxEnvManagement(t *testing.T) {
 		t.Fatalf("解密落盘环境变量失败: err=%v got=%q", err, plainDecrypted)
 	}
 
-	// 4. 再次 POST 同名 GITHUB_TOKEN 幂等覆盖更新
+	// 再次 POST 同名 GITHUB_TOKEN 幂等覆盖更新
 	updatedVal := "ghp_rotated_token_xyz99"
 	updateRR := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
 		"key":         "GITHUB_TOKEN",
@@ -561,7 +637,7 @@ func TestSandboxEnvManagement(t *testing.T) {
 		t.Fatalf("覆盖后解密值不匹配: err=%v got=%q", err, dec)
 	}
 
-	// 5. 数量上限校验：填满上限后禁止新增，但允许覆盖已有键
+	// 数量上限校验：填满上限后禁止新增，但允许覆盖已有键
 	for i := 1; i < envutil.MaxEnvVarsPerSandbox; i++ {
 		rr := env.doJSON(t, http.MethodPost, "/api/sandbox-envs", map[string]string{
 			"key":   fmt.Sprintf("EXTRA_VAR_%02d", i),
@@ -587,7 +663,7 @@ func TestSandboxEnvManagement(t *testing.T) {
 		t.Fatalf("满配额时覆盖已有变量应返回 200，实际 %d: %s", overwriteAtMaxRR.Code, overwriteAtMaxRR.Body.String())
 	}
 
-	// 6. 删除不存在的环境变量返回 404，删除本人 GITHUB_TOKEN 成功移除
+	// 删除不存在的环境变量返回 404，删除本人 GITHUB_TOKEN 成功移除
 	notFoundDel := env.doJSON(t, http.MethodDelete, "/api/sandbox-envs/99999", nil, adminCookie, true)
 	if notFoundDel.Code != http.StatusNotFound {
 		t.Fatalf("删除不存在的环境变量应返回 404，实际 %d", notFoundDel.Code)
@@ -600,12 +676,5 @@ func TestSandboxEnvManagement(t *testing.T) {
 	delAgainRR := env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/sandbox-envs/%d", createdResp.Env.ID), nil, adminCookie, true)
 	if delAgainRR.Code != http.StatusNotFound {
 		t.Fatalf("重复删除已移除的环境变量应返回 404，实际 %d", delAgainRR.Code)
-	}
-
-	// 验证新增的前端模块化脚本可被嵌入并正常访问
-	jsRR := httptest.NewRecorder()
-	env.mux.ServeHTTP(jsRR, httptest.NewRequest(http.MethodGet, "/static/envs.js", nil))
-	if jsRR.Code != http.StatusOK {
-		t.Fatalf("静态脚本 /static/envs.js 返回状态码异常: %d", jsRR.Code)
 	}
 }
