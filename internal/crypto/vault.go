@@ -61,9 +61,9 @@ func (v *Vault) EncryptString(plaintext string) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-// DecryptString 解密并校验 AES-256-GCM 密文。
+// DecryptString 解密并校验 AES-256-GCM 密文（启用 Strict 解码阻断 Base64 末尾非零填充位延展性）。
 func (v *Vault) DecryptString(encoded string) (string, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
 	if err != nil || len(raw) < v.aead.NonceSize()+v.aead.Overhead() {
 		return "", ErrInvalidCiphertext
 	}
@@ -100,12 +100,12 @@ func (v *Vault) VerifyArtifact(token, cleanRelPath string, now time.Time) (strin
 	mac.Write([]byte(payloadB64 + "\n" + cleanRelPath))
 	expectedSig := mac.Sum(nil)
 
-	gotSig, err := base64.RawURLEncoding.DecodeString(gotSigB64)
+	gotSig, err := base64.RawURLEncoding.Strict().DecodeString(gotSigB64)
 	if err != nil || !hmac.Equal(gotSig, expectedSig) {
 		return "", ErrInvalidSignature
 	}
 
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	payloadBytes, err := base64.RawURLEncoding.Strict().DecodeString(payloadB64)
 	if err != nil {
 		return "", ErrInvalidSignature
 	}
