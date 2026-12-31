@@ -16,6 +16,7 @@ import (
 
 const (
 	ToolSandboxBash       = "sandbox_bash"
+	ToolSandboxPython     = "sandbox_python"
 	ToolSandboxApplyPatch = "sandbox_apply_patch"
 	ToolSandboxReadFile   = "sandbox_read_file"
 	ToolSandboxWriteFile  = "sandbox_write_file"
@@ -28,25 +29,26 @@ const (
 )
 
 const sandboxSystemPrompt = `[沙箱运行环境]
-你拥有一个持久化的独立 Linux 工作区 (/workspace) 及 5 个内置工具（sandbox_bash、sandbox_apply_patch、sandbox_read_file、sandbox_write_file、sandbox_export_file）。
-仅在确实需要运行命令、读写代码、修改文件或导出交付产物时调用这些工具；普通问答与闲聊无需调用。
-若需向用户提供工作区中生成的图表、报告或文件，请先调用 sandbox_export_file 获取下载链接，再用 Markdown 链接或图片语法展示。`
+你拥有一个持久化的独立 Linux 工作区 (/workspace) 及 6 个内置工具（sandbox_bash、sandbox_python、sandbox_apply_patch、sandbox_read_file、sandbox_write_file、sandbox_export_file）。
+仅在确实需要运行命令、执行有状态 Python 分析、读写代码、修改文件或导出交付产物时调用这些工具；普通问答与闲聊无需调用。
+若需向用户提供工作区中生成的图表、报告或文件，可使用 sandbox_python 返回的 exported_files 链接或调用 sandbox_export_file 获取下载链接，再用 Markdown 链接或图片语法展示。`
 
 var builtinToolSet = map[string]struct{}{
 	ToolSandboxBash:       {},
+	ToolSandboxPython:     {},
 	ToolSandboxApplyPatch: {},
 	ToolSandboxReadFile:   {},
 	ToolSandboxWriteFile:  {},
 	ToolSandboxExportFile: {},
 }
 
-// IsBuiltinTool 判断工具名是否属于网关内置的 5 个沙箱工具。
+// IsBuiltinTool 判断工具名是否属于网关内置的 6 个沙箱工具。
 func IsBuiltinTool(name string) bool {
 	_, ok := builtinToolSet[name]
 	return ok
 }
 
-// BuiltinToolDefinitions 返回 5 个标准 OpenAI Function Calling 格式的内置沙箱工具定义。
+// BuiltinToolDefinitions 返回 6 个标准 OpenAI Function Calling 格式的内置沙箱工具定义。
 func BuiltinToolDefinitions() []model.ToolDefinition {
 	return []model.ToolDefinition{
 		{
@@ -62,6 +64,22 @@ func BuiltinToolDefinitions() []model.ToolDefinition {
 						"timeout_ms": {"type": "integer", "description": "命令超时毫秒数，默认 30000，最大 300000"}
 					},
 					"required": ["command"]
+				}
+			}`),
+		},
+		{
+			Type: "function",
+			Function: json.RawMessage(`{
+				"name": "sandbox_python",
+				"description": "在沙箱常驻有状态 Python 3 REPL 内核中执行代码，跨步骤与跨轮对话持久保留内存变量、已导入库与 DataFrame；末尾表达式自动求值返回。",
+				"parameters": {
+					"type": "object",
+					"properties": {
+						"code": {"type": "string", "description": "要执行的 Python 3 代码"},
+						"timeout_ms": {"type": "integer", "description": "执行超时毫秒数，默认 30000，最大 300000"},
+						"reset": {"type": "boolean", "description": "是否重置常驻 Python 内核并清空历史变量"}
+					},
+					"required": ["code"]
 				}
 			}`),
 		},
@@ -127,14 +145,15 @@ func BuiltinToolDefinitions() []model.ToolDefinition {
 	}
 }
 
-// MergeToolDefinitions 无损合并客户端外部工具与网关内置的 5 个沙箱工具并按工具名去重。
+// MergeToolDefinitions 无损合并客户端外部工具与网关内置的 6 个沙箱工具并按工具名去重。
 func MergeToolDefinitions(clientTools []model.ToolDefinition) []model.ToolDefinition {
-	seen := make(map[string]struct{}, len(clientTools)+5)
-	merged := make([]model.ToolDefinition, 0, len(clientTools)+5)
+	seen := make(map[string]struct{}, len(clientTools)+6)
+	merged := make([]model.ToolDefinition, 0, len(clientTools)+6)
 
 	for _, t := range clientTools {
-		// 跳过客户端声明的 OpenAI 风格内置 shell 工具（其环境变量已由网关提取消费，避免原样发给不支持该类型的上游模型）
-		if strings.EqualFold(strings.TrimSpace(t.Type), "shell") {
+		// 跳过客户端声明的 OpenAI 风格内置 shell / code_interpreter 伪工具（其配置已由网关提取消费，避免原样发给不支持该类型的上游模型）
+		tt := strings.TrimSpace(t.Type)
+		if strings.EqualFold(tt, "shell") || strings.EqualFold(tt, "code_interpreter") {
 			continue
 		}
 		name := extractToolName(t)
@@ -293,6 +312,99 @@ func (s *Server) executeBuiltinTool(ctx context.Context, sandboxID string, publi
 			return string(encoded), fmt.Sprintf("命令超时（%dms）", resCopy.DurationMS)
 		}
 		return string(encoded), fmt.Sprintf("退出码 %d（%dms）", resCopy.ExitCode, resCopy.DurationMS)
+
+	case ToolSandboxPython:
+		var args struct {
+			Code      string `json:"code"`
+			TimeoutMS int    `json:"timeout_ms"`
+			Reset     bool   `json:"reset"`
+		}
+		if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+			return toolErrorJSON("解析 sandbox_python 参数失败: " + err.Error()), "参数解析失败"
+		}
+		if strings.TrimSpace(args.Code) == "" {
+			return toolErrorJSON("参数 code 不能为空"), "缺少 code 参数"
+		}
+		timeoutMS := args.TimeoutMS
+		if timeoutMS <= 0 {
+			timeoutMS = s.cfg.Harness.DefaultCmdTimeoutMS
+		}
+		if timeoutMS > s.cfg.Harness.MaxCmdTimeoutMS {
+			timeoutMS = s.cfg.Harness.MaxCmdTimeoutMS
+		}
+		res, err := s.sbx.ExecPython(ctx, sandboxID, sandbox.PythonExecRequest{
+			Code:      args.Code,
+			TimeoutMS: timeoutMS,
+			Env:       sandboxEnv,
+			ResetREPL: args.Reset,
+		})
+		if err != nil {
+			return toolErrorJSON("执行 Python 代码失败: " + err.Error()), "执行出错"
+		}
+
+		maxPerStream := s.cfg.Harness.MaxToolOutputBytes / 2
+		if maxPerStream < 2048 {
+			maxPerStream = 2048
+		}
+		stdout, t1 := truncateHeadTail(res.Stdout, maxPerStream)
+		stderr, t2 := truncateHeadTail(res.Stderr, maxPerStream)
+		resultRepr, t3 := truncateHeadTail(res.ResultRepr, maxPerStream)
+		errorText, t4 := truncateHeadTail(res.ErrorText, maxPerStream)
+
+		type exportedFileItem struct {
+			Path        string `json:"path"`
+			DownloadURL string `json:"download_url"`
+		}
+		var exportedFiles []exportedFileItem
+		if len(res.CreatedFiles) > 0 {
+			ttl := time.Duration(s.cfg.Harness.ArtifactTTLSeconds) * time.Second
+			expiresAt := time.Now().Add(ttl)
+			exportedFiles = make([]exportedFileItem, 0, len(res.CreatedFiles))
+			for _, rawPath := range res.CreatedFiles {
+				cleanRel, pathErr := normalizeArtifactRelPath(rawPath)
+				if pathErr != nil {
+					continue
+				}
+				token := s.vault.SignArtifact(sandboxID, cleanRel, expiresAt)
+				exportedFiles = append(exportedFiles, exportedFileItem{
+					Path:        cleanRel,
+					DownloadURL: buildArtifactDownloadURL(publicBaseURL, token, cleanRel),
+				})
+			}
+		}
+
+		outPayload := struct {
+			Stdout        string             `json:"stdout"`
+			Stderr        string             `json:"stderr"`
+			ResultRepr    string             `json:"result_repr,omitempty"`
+			ErrorText     string             `json:"error_text,omitempty"`
+			CreatedFiles  []string           `json:"created_files,omitempty"`
+			ExportedFiles []exportedFileItem `json:"exported_files,omitempty"`
+			TimedOut      bool               `json:"timed_out"`
+			Truncated     bool               `json:"truncated"`
+			DurationMS    int64              `json:"duration_ms"`
+		}{
+			Stdout:        stdout,
+			Stderr:        stderr,
+			ResultRepr:    resultRepr,
+			ErrorText:     errorText,
+			CreatedFiles:  res.CreatedFiles,
+			ExportedFiles: exportedFiles,
+			TimedOut:      res.TimedOut,
+			Truncated:     res.Truncated || t1 || t2 || t3 || t4,
+			DurationMS:    res.DurationMS,
+		}
+		encoded, _ := json.Marshal(outPayload)
+		if outPayload.TimedOut {
+			return string(encoded), fmt.Sprintf("Python 执行超时（%dms）", outPayload.DurationMS)
+		}
+		if outPayload.ErrorText != "" {
+			return string(encoded), fmt.Sprintf("Python 抛出异常（%dms）", outPayload.DurationMS)
+		}
+		if len(exportedFiles) > 0 {
+			return string(encoded), fmt.Sprintf("执行成功，生成 %d 个产物文件（%dms）", len(exportedFiles), outPayload.DurationMS)
+		}
+		return string(encoded), fmt.Sprintf("执行成功（%dms）", outPayload.DurationMS)
 
 	case ToolSandboxApplyPatch:
 		var args struct {

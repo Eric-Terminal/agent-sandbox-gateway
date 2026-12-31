@@ -36,6 +36,18 @@ func (s *Server) resolveRequestSandboxEnv(
 	r *http.Request,
 	rawMap map[string]json.RawMessage,
 ) (resolvedSandboxEnv, *envResolveError) {
+	return s.resolveRequestSandboxEnvWithAgent(ctx, userID, r, rawMap, nil)
+}
+
+// resolveRequestSandboxEnvWithAgent 按优先级「请求级 env > Agent 预设 env > Web 全局 env」合并沙箱环境变量，
+// 并从 rawMap 中剥离网关私有扩展字段，严禁明文值泄露给上游大模型接口。
+func (s *Server) resolveRequestSandboxEnvWithAgent(
+	ctx context.Context,
+	userID int64,
+	r *http.Request,
+	rawMap map[string]json.RawMessage,
+	agentEnv map[string]string,
+) (resolvedSandboxEnv, *envResolveError) {
 	reqOverrides, err := extractRequestSandboxEnv(r, rawMap)
 	if err != nil {
 		return resolvedSandboxEnv{}, &envResolveError{
@@ -56,9 +68,9 @@ func (s *Server) resolveRequestSandboxEnv(
 		}
 	}
 
-	var webDefaults map[string]string
-	if len(storedEnvs) > 0 {
-		webDefaults = make(map[string]string, len(storedEnvs))
+	var baseDefaults map[string]string
+	if len(storedEnvs) > 0 || len(agentEnv) > 0 {
+		baseDefaults = make(map[string]string, len(storedEnvs)+len(agentEnv))
 		for _, item := range storedEnvs {
 			plainVal, decErr := s.vault.DecryptString(item.EncryptedValue)
 			if decErr != nil {
@@ -69,11 +81,15 @@ func (s *Server) resolveRequestSandboxEnv(
 					Message: fmt.Sprintf("解密预设沙箱环境变量 %q 失败: %v", item.Key, decErr),
 				}
 			}
-			webDefaults[item.Key] = plainVal
+			baseDefaults[item.Key] = plainVal
+		}
+		// Agent 级环境变量覆盖 Web 全局预设，低于请求级显式参数
+		for k, v := range agentEnv {
+			baseDefaults[k] = v
 		}
 	}
 
-	envPairs, sortedKeys, err := envutil.Merge(webDefaults, reqOverrides)
+	envPairs, sortedKeys, err := envutil.Merge(baseDefaults, reqOverrides)
 	if err != nil {
 		return resolvedSandboxEnv{}, &envResolveError{
 			Status:  http.StatusBadRequest,

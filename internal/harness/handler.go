@@ -2,11 +2,11 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
-	"time"
+	"sync"
 
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/config"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/crypto"
@@ -15,13 +15,18 @@ import (
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
 )
 
-// Server 聚合数据面协议处理所需的配置、存储、沙箱调度、密钥库与安全出站路由。
+// Server 聚合数据面协议处理所需的配置、存储、沙箱调度、密钥库、安全出站路由与异步任务管理器。
 type Server struct {
 	cfg       config.Config
 	repo      store.Repository
 	sbx       sandbox.Manager
 	vault     *crypto.Vault
 	netRouter netguard.Router
+
+	bgMu      sync.Mutex
+	bgCancels map[string]context.CancelFunc
+	bgWg      sync.WaitGroup
+	sessions  *sessionHub
 }
 
 // NewServer 构造数据面协议引擎并对缺失的 Harness 阈值配置应用安全默认值。
@@ -58,19 +63,98 @@ func NewServer(
 		sbx:       sbx,
 		vault:     vault,
 		netRouter: netRouter,
+		bgCancels: make(map[string]context.CancelFunc),
+		sessions:  newSessionHub(),
 	}
 }
 
-// RegisterRoutes 在指定的 ServeMux 上注册 OpenAI 数据面与短效产物下载路由，并统一附加 CORS 支持。
+// Close 优雅取消所有后台异步响应与 Agent 会话协程，并等待它们安全退出。
+func (s *Server) Close() {
+	s.bgMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.bgCancels))
+	for _, fn := range s.bgCancels {
+		if fn != nil {
+			cancels = append(cancels, fn)
+		}
+	}
+	s.bgCancels = make(map[string]context.CancelFunc)
+	s.bgMu.Unlock()
+
+	for _, fn := range cancels {
+		fn()
+	}
+	if s.sessions != nil {
+		s.sessions.cancelAll()
+	}
+	s.bgWg.Wait()
+}
+
+// RegisterRoutes 在指定的 ServeMux 上注册 OpenAI 数据面、Files/Containers、Agents/Skills、异步会话与短效产物下载路由。
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/chat/completions", withCORS(s.handleChatCompletions))
 	mux.HandleFunc("OPTIONS /v1/chat/completions", withCORS(nil))
 
 	mux.HandleFunc("POST /v1/responses", withCORS(s.handleResponses))
 	mux.HandleFunc("OPTIONS /v1/responses", withCORS(nil))
+	mux.HandleFunc("GET /v1/responses/{id}", withCORS(s.handleResponsesGet))
+	mux.HandleFunc("OPTIONS /v1/responses/{id}", withCORS(nil))
+	mux.HandleFunc("POST /v1/responses/{id}/cancel", withCORS(s.handleResponsesCancel))
+	mux.HandleFunc("OPTIONS /v1/responses/{id}/cancel", withCORS(nil))
 
 	mux.HandleFunc("GET /v1/models", withCORS(s.handleModels))
 	mux.HandleFunc("OPTIONS /v1/models", withCORS(nil))
+
+	// OpenAI Files API
+	mux.HandleFunc("POST /v1/files", withCORS(s.handleFilesUpload))
+	mux.HandleFunc("GET /v1/files", withCORS(s.handleFilesList))
+	mux.HandleFunc("OPTIONS /v1/files", withCORS(nil))
+	mux.HandleFunc("GET /v1/files/{id}", withCORS(s.handleFilesGet))
+	mux.HandleFunc("DELETE /v1/files/{id}", withCORS(s.handleFilesDelete))
+	mux.HandleFunc("OPTIONS /v1/files/{id}", withCORS(nil))
+	mux.HandleFunc("GET /v1/files/{id}/content", withCORS(s.handleFilesContent))
+	mux.HandleFunc("OPTIONS /v1/files/{id}/content", withCORS(nil))
+
+	// OpenAI Containers API
+	mux.HandleFunc("POST /v1/containers", withCORS(s.handleContainersCreate))
+	mux.HandleFunc("GET /v1/containers", withCORS(s.handleContainersList))
+	mux.HandleFunc("OPTIONS /v1/containers", withCORS(nil))
+	mux.HandleFunc("GET /v1/containers/{id}", withCORS(s.handleContainersGet))
+	mux.HandleFunc("DELETE /v1/containers/{id}", withCORS(s.handleContainersDelete))
+	mux.HandleFunc("OPTIONS /v1/containers/{id}", withCORS(nil))
+	mux.HandleFunc("POST /v1/containers/{id}/files", withCORS(s.handleContainerFilesUpload))
+	mux.HandleFunc("GET /v1/containers/{id}/files", withCORS(s.handleContainerFilesList))
+	mux.HandleFunc("DELETE /v1/containers/{id}/files", withCORS(s.handleContainerFilesDelete))
+	mux.HandleFunc("OPTIONS /v1/containers/{id}/files", withCORS(nil))
+	mux.HandleFunc("GET /v1/containers/{id}/files/content", withCORS(s.handleContainerFilesContent))
+	mux.HandleFunc("OPTIONS /v1/containers/{id}/files/content", withCORS(nil))
+
+	// Skills & Agent Profiles API
+	mux.HandleFunc("GET /v1/skills", withCORS(s.handleSkillsList))
+	mux.HandleFunc("POST /v1/skills", withCORS(s.handleSkillsCreate))
+	mux.HandleFunc("OPTIONS /v1/skills", withCORS(nil))
+	mux.HandleFunc("GET /v1/skills/{id}", withCORS(s.handleSkillsGet))
+	mux.HandleFunc("PUT /v1/skills/{id}", withCORS(s.handleSkillsUpdate))
+	mux.HandleFunc("DELETE /v1/skills/{id}", withCORS(s.handleSkillsDelete))
+	mux.HandleFunc("OPTIONS /v1/skills/{id}", withCORS(nil))
+
+	mux.HandleFunc("GET /v1/agents", withCORS(s.handleAgentsList))
+	mux.HandleFunc("POST /v1/agents", withCORS(s.handleAgentsCreate))
+	mux.HandleFunc("OPTIONS /v1/agents", withCORS(nil))
+	mux.HandleFunc("GET /v1/agents/{id}", withCORS(s.handleAgentsGet))
+	mux.HandleFunc("PUT /v1/agents/{id}", withCORS(s.handleAgentsUpdate))
+	mux.HandleFunc("DELETE /v1/agents/{id}", withCORS(s.handleAgentsDelete))
+	mux.HandleFunc("OPTIONS /v1/agents/{id}", withCORS(nil))
+
+	// OpenAI Agents Sessions 异步会话 API
+	mux.HandleFunc("POST /v1/agents/sessions", withCORS(s.handleAgentSessionsCreate))
+	mux.HandleFunc("GET /v1/agents/sessions", withCORS(s.handleAgentSessionsList))
+	mux.HandleFunc("OPTIONS /v1/agents/sessions", withCORS(nil))
+	mux.HandleFunc("GET /v1/agents/sessions/{id}", withCORS(s.handleAgentSessionsGet))
+	mux.HandleFunc("DELETE /v1/agents/sessions/{id}", withCORS(s.handleAgentSessionsDelete))
+	mux.HandleFunc("OPTIONS /v1/agents/sessions/{id}", withCORS(nil))
+	mux.HandleFunc("POST /v1/agents/sessions/{id}/events", withCORS(s.handleAgentSessionEventsPost))
+	mux.HandleFunc("GET /v1/agents/sessions/{id}/events", withCORS(s.handleAgentSessionEventsGet))
+	mux.HandleFunc("OPTIONS /v1/agents/sessions/{id}/events", withCORS(nil))
 
 	mux.HandleFunc("GET /artifacts/{token}/{path...}", withCORS(s.handleArtifactDownload))
 	mux.HandleFunc("OPTIONS /artifacts/{token}/{path...}", withCORS(nil))
@@ -80,8 +164,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 func withCORS(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, X-Sandbox-ID, X-Sandbox-Env, Accept")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, X-Sandbox-ID, X-Sandbox-Env, Accept, Last-Event-ID")
 		w.Header().Set("Access-Control-Expose-Headers", "X-Sandbox-ID")
 		w.Header().Set("Access-Control-Max-Age", "86400")
 
@@ -95,38 +179,14 @@ func withCORS(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// handleModels 使用当前网关 Key 绑定的上游渠道 BaseURL 与明文密钥，经安全出站路由器透明代理上游 /models。
+// handleModels 代理上游 /models 并将当前用户的 Agent 蓝图合并为可选模型条目返回。
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	auth, authErr := s.authenticate(r)
 	if authErr != nil {
 		writeOpenAIError(w, authErr.Status, authErr.Type, authErr.Code, authErr.Message)
 		return
 	}
-
-	targetURL := buildUpstreamURL(auth.Channel.BaseURL, "/models")
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
-	if err != nil {
-		writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "invalid_upstream_url", "构造上游模型列表请求失败: "+err.Error())
-		return
-	}
-	upReq.Header.Set("Authorization", "Bearer "+auth.PlainUpstreamAPIKey)
-	upReq.Header.Set("Accept", "application/json")
-
-	client := s.netRouter.NewSafeHTTPClient(30 * time.Second)
-	resp, err := client.Do(upReq)
-	if err != nil {
-		writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "upstream_unreachable", "请求上游模型列表失败: "+err.Error())
-		return
-	}
-	defer resp.Body.Close()
-
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	} else {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	}
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, 16*1024*1024))
+	s.serveModelsWithAgents(w, r, auth)
 }
 
 // openAIErrorEnvelope 为标准 OpenAI API 错误响应包装格式。

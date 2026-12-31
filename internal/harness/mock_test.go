@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -18,7 +16,6 @@ import (
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/config"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/crypto"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
-	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/sandbox"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
 )
 
@@ -33,24 +30,34 @@ func (m *mockNetRouter) ValidateUpstreamBaseURL(string) error { return nil }
 
 // mockRepo 提供线程安全的内存存储，实现 store.Repository 契约。
 type mockRepo struct {
-	mu           sync.Mutex
-	users        map[int64]model.User
-	channels     map[int64]model.UpstreamChannel
-	keysByHash   map[string]model.GatewayKey
-	sandboxEnvs  map[int64]map[string]model.SandboxEnvVar
-	nextEnvID    int64
-	trajectories map[string]model.TurnTrajectory
-	responses    map[string]model.ResponseRecord
+	mu            sync.Mutex
+	users         map[int64]model.User
+	channels      map[int64]model.UpstreamChannel
+	keysByHash    map[string]model.GatewayKey
+	sandboxEnvs   map[int64]map[string]model.SandboxEnvVar
+	nextEnvID     int64
+	trajectories  map[string]model.TurnTrajectory
+	responses     map[string]model.ResponseRecord
+	userFiles     map[string]model.UserFile
+	skills        map[string]model.Skill
+	agents        map[string]model.AgentProfile
+	sessions      map[string]model.AgentSession
+	sessionEvents map[string][]model.AgentSessionEvent
 }
 
 func newMockRepo() *mockRepo {
 	return &mockRepo{
-		users:        make(map[int64]model.User),
-		channels:     make(map[int64]model.UpstreamChannel),
-		keysByHash:   make(map[string]model.GatewayKey),
-		sandboxEnvs:  make(map[int64]map[string]model.SandboxEnvVar),
-		trajectories: make(map[string]model.TurnTrajectory),
-		responses:    make(map[string]model.ResponseRecord),
+		users:         make(map[int64]model.User),
+		channels:      make(map[int64]model.UpstreamChannel),
+		keysByHash:    make(map[string]model.GatewayKey),
+		sandboxEnvs:   make(map[int64]map[string]model.SandboxEnvVar),
+		trajectories:  make(map[string]model.TurnTrajectory),
+		responses:     make(map[string]model.ResponseRecord),
+		userFiles:     make(map[string]model.UserFile),
+		skills:        make(map[string]model.Skill),
+		agents:        make(map[string]model.AgentProfile),
+		sessions:      make(map[string]model.AgentSession),
+		sessionEvents: make(map[string][]model.AgentSessionEvent),
 	}
 }
 
@@ -118,6 +125,17 @@ func (r *mockRepo) ListUpstreamChannels(context.Context, int64) ([]model.Upstrea
 }
 func (r *mockRepo) CreateGatewayKey(context.Context, *model.GatewayKey) (*model.GatewayKey, error) {
 	return nil, nil
+}
+func (r *mockRepo) GetGatewayKeyByID(_ context.Context, userID, keyID int64) (*model.GatewayKey, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, gk := range r.keysByHash {
+		if gk.UserID == userID && gk.ID == keyID {
+			copied := gk
+			return &copied, nil
+		}
+	}
+	return nil, store.ErrNotFound
 }
 func (r *mockRepo) ListGatewayKeys(context.Context, int64) ([]model.GatewayKey, error) {
 	return nil, nil
@@ -190,6 +208,274 @@ func (r *mockRepo) DeleteUserSandboxEnv(_ context.Context, userID, envID int64) 
 	return store.ErrNotFound
 }
 
+func (r *mockRepo) CreateUserFile(_ context.Context, f *model.UserFile) (*model.UserFile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	copied := *f
+	r.userFiles[f.ID] = copied
+	return &copied, nil
+}
+
+func (r *mockRepo) GetUserFile(_ context.Context, userID int64, fileID string) (*model.UserFile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f, ok := r.userFiles[fileID]
+	if !ok || f.UserID != userID {
+		return nil, store.ErrNotFound
+	}
+	copied := f
+	return &copied, nil
+}
+
+func (r *mockRepo) ListUserFiles(_ context.Context, userID int64) ([]model.UserFile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []model.UserFile
+	for _, f := range r.userFiles {
+		if f.UserID == userID {
+			out = append(out, f)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (r *mockRepo) DeleteUserFile(_ context.Context, userID int64, fileID string) (*model.UserFile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f, ok := r.userFiles[fileID]
+	if !ok || f.UserID != userID {
+		return nil, store.ErrNotFound
+	}
+	delete(r.userFiles, fileID)
+	copied := f
+	return &copied, nil
+}
+
+func (r *mockRepo) CreateSkill(_ context.Context, sk *model.Skill) (*model.Skill, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, existing := range r.skills {
+		if existing.UserID == sk.UserID && existing.Name == sk.Name {
+			return nil, store.ErrAlreadyExists
+		}
+	}
+	copied := *sk
+	r.skills[sk.ID] = copied
+	return &copied, nil
+}
+
+func (r *mockRepo) UpdateSkill(_ context.Context, sk *model.Skill) (*model.Skill, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.skills[sk.ID]
+	if !ok || existing.UserID != sk.UserID {
+		return nil, store.ErrNotFound
+	}
+	copied := *sk
+	r.skills[sk.ID] = copied
+	return &copied, nil
+}
+
+func (r *mockRepo) GetSkill(_ context.Context, userID int64, skillID string) (*model.Skill, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sk, ok := r.skills[skillID]
+	if !ok || sk.UserID != userID {
+		return nil, store.ErrNotFound
+	}
+	copied := sk
+	return &copied, nil
+}
+
+func (r *mockRepo) ListSkills(_ context.Context, userID int64) ([]model.Skill, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []model.Skill
+	for _, sk := range r.skills {
+		if sk.UserID == userID {
+			out = append(out, sk)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (r *mockRepo) DeleteSkill(_ context.Context, userID int64, skillID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sk, ok := r.skills[skillID]
+	if !ok || sk.UserID != userID {
+		return store.ErrNotFound
+	}
+	delete(r.skills, skillID)
+	return nil
+}
+
+func (r *mockRepo) CreateAgentProfile(_ context.Context, ag *model.AgentProfile) (*model.AgentProfile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	copied := *ag
+	copied.SkillIDs = append([]string(nil), ag.SkillIDs...)
+	copied.EnvKeys = append([]string(nil), ag.EnvKeys...)
+	r.agents[ag.ID] = copied
+	return &copied, nil
+}
+
+func (r *mockRepo) UpdateAgentProfile(_ context.Context, ag *model.AgentProfile) (*model.AgentProfile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.agents[ag.ID]
+	if !ok || existing.UserID != ag.UserID {
+		return nil, store.ErrNotFound
+	}
+	copied := *ag
+	copied.SkillIDs = append([]string(nil), ag.SkillIDs...)
+	copied.EnvKeys = append([]string(nil), ag.EnvKeys...)
+	r.agents[ag.ID] = copied
+	return &copied, nil
+}
+
+func (r *mockRepo) GetAgentProfile(_ context.Context, userID int64, agentID string) (*model.AgentProfile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ag, ok := r.agents[agentID]
+	if !ok || ag.UserID != userID {
+		return nil, store.ErrNotFound
+	}
+	copied := ag
+	copied.SkillIDs = append([]string(nil), ag.SkillIDs...)
+	copied.EnvKeys = append([]string(nil), ag.EnvKeys...)
+	return &copied, nil
+}
+
+func (r *mockRepo) ListAgentProfiles(_ context.Context, userID int64) ([]model.AgentProfile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []model.AgentProfile
+	for _, ag := range r.agents {
+		if ag.UserID == userID {
+			copied := ag
+			copied.SkillIDs = append([]string(nil), ag.SkillIDs...)
+			copied.EnvKeys = append([]string(nil), ag.EnvKeys...)
+			out = append(out, copied)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (r *mockRepo) DeleteAgentProfile(_ context.Context, userID int64, agentID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ag, ok := r.agents[agentID]
+	if !ok || ag.UserID != userID {
+		return store.ErrNotFound
+	}
+	delete(r.agents, agentID)
+	return nil
+}
+
+func (r *mockRepo) CreateAgentSession(_ context.Context, sess *model.AgentSession) (*model.AgentSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	copied := *sess
+	copied.Messages = append([]model.ChatMessage(nil), sess.Messages...)
+	r.sessions[sess.ID] = copied
+	return &copied, nil
+}
+
+func (r *mockRepo) GetAgentSession(_ context.Context, userID int64, sessionID string) (*model.AgentSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sess, ok := r.sessions[sessionID]
+	if !ok || sess.UserID != userID {
+		return nil, store.ErrNotFound
+	}
+	copied := sess
+	copied.Messages = append([]model.ChatMessage(nil), sess.Messages...)
+	return &copied, nil
+}
+
+func (r *mockRepo) ListAgentSessions(_ context.Context, userID int64) ([]model.AgentSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []model.AgentSession
+	for _, sess := range r.sessions {
+		if sess.UserID == userID {
+			copied := sess
+			copied.Messages = append([]model.ChatMessage(nil), sess.Messages...)
+			out = append(out, copied)
+		}
+	}
+	return out, nil
+}
+
+func (r *mockRepo) UpdateAgentSession(_ context.Context, sess *model.AgentSession) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.sessions[sess.ID]
+	if !ok || existing.UserID != sess.UserID {
+		return store.ErrNotFound
+	}
+	copied := *sess
+	copied.Messages = append([]model.ChatMessage(nil), sess.Messages...)
+	if existing.LastSeq > copied.LastSeq {
+		copied.LastSeq = existing.LastSeq
+	}
+	r.sessions[sess.ID] = copied
+	return nil
+}
+
+func (r *mockRepo) DeleteAgentSession(_ context.Context, userID int64, sessionID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.sessions[sessionID]
+	if !ok || existing.UserID != userID {
+		return store.ErrNotFound
+	}
+	delete(r.sessions, sessionID)
+	delete(r.sessionEvents, sessionID)
+	return nil
+}
+
+func (r *mockRepo) AppendAgentSessionEvent(_ context.Context, sessionID, turnID, eventType string, payload []byte) (*model.AgentSessionEvent, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sess, ok := r.sessions[sessionID]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	sess.LastSeq++
+	ev := model.AgentSessionEvent{
+		SessionID: sessionID,
+		Seq:       sess.LastSeq,
+		TurnID:    turnID,
+		Type:      eventType,
+		Payload:   append([]byte(nil), payload...),
+		CreatedAt: time.Now(),
+	}
+	r.sessions[sessionID] = sess
+	r.sessionEvents[sessionID] = append(r.sessionEvents[sessionID], ev)
+	return &ev, nil
+}
+
+func (r *mockRepo) ListAgentSessionEventsAfter(_ context.Context, sessionID string, afterSeq int64, limit int) ([]model.AgentSessionEvent, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	list := r.sessionEvents[sessionID]
+	var out []model.AgentSessionEvent
+	for _, ev := range list {
+		if ev.Seq > afterSeq {
+			out = append(out, ev)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 func (r *mockRepo) UpsertSandbox(context.Context, *model.SandboxInfo) error { return nil }
 func (r *mockRepo) GetSandbox(context.Context, string) (*model.SandboxInfo, error) {
 	return nil, store.ErrNotFound
@@ -249,140 +535,6 @@ func (r *mockRepo) DeleteSandboxTrajectories(context.Context, string) error     
 func (r *mockRepo) PruneExpiredData(context.Context, time.Time, time.Time) error   { return nil }
 func (r *mockRepo) Close() error                                                   { return nil }
 
-// mockSandboxManager 在临时目录模拟真实工作区文件读写与沙箱分配记录。
-type mockSandboxManager struct {
-	mu           sync.Mutex
-	rootDir      string
-	seq          int
-	sandboxes    map[string]*model.SandboxInfo
-	acquireCalls []string
-	execHistory  []string
-	execRequests []sandbox.ExecRequest
-}
-
-func newMockSandboxManager(t *testing.T) *mockSandboxManager {
-	t.Helper()
-	return &mockSandboxManager{
-		rootDir:   t.TempDir(),
-		sandboxes: make(map[string]*model.SandboxInfo),
-	}
-}
-
-func (m *mockSandboxManager) Acquire(_ context.Context, userID int64, _ int, preferredID string) (*model.SandboxInfo, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.acquireCalls = append(m.acquireCalls, preferredID)
-	if preferredID != "" {
-		if info, ok := m.sandboxes[preferredID]; ok && info.UserID == userID {
-			info.LastActiveAt = time.Now()
-			return info, nil
-		}
-	}
-	m.seq++
-	id := fmt.Sprintf("sbx-%d", m.seq)
-	ws := filepath.Join(m.rootDir, id)
-	if err := os.MkdirAll(ws, 0o755); err != nil {
-		return nil, err
-	}
-	info := &model.SandboxInfo{
-		ID:           id,
-		UserID:       userID,
-		State:        model.SandboxHot,
-		WorkspaceDir: ws,
-		LastActiveAt: time.Now(),
-		CreatedAt:    time.Now(),
-	}
-	m.sandboxes[id] = info
-	return info, nil
-}
-
-func (m *mockSandboxManager) Exec(_ context.Context, sandboxID string, req sandbox.ExecRequest) (*sandbox.ExecResult, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.sandboxes[sandboxID]; !ok {
-		return nil, sandbox.ErrSandboxNotFound
-	}
-	m.execHistory = append(m.execHistory, sandboxID+":"+req.Command)
-	reqCopy := req
-	if len(req.Env) > 0 {
-		reqCopy.Env = append([]string(nil), req.Env...)
-	}
-	m.execRequests = append(m.execRequests, reqCopy)
-	return &sandbox.ExecResult{
-		ExitCode:   0,
-		Stdout:     "执行结果: " + req.Command,
-		DurationMS: 18,
-	}, nil
-}
-
-func (m *mockSandboxManager) ReadFile(_ context.Context, sandboxID string, relPath string, _, _ int) (string, error) {
-	hostPath, _, err := m.ResolveSafeArtifactPath(context.Background(), sandboxID, relPath)
-	if err != nil {
-		return "", err
-	}
-	b, err := os.ReadFile(hostPath)
-	if err != nil {
-		return "", err
-	}
-	return "1: " + string(b), nil
-}
-
-func (m *mockSandboxManager) WriteFile(_ context.Context, sandboxID string, relPath string, content string) error {
-	m.mu.Lock()
-	info, ok := m.sandboxes[sandboxID]
-	m.mu.Unlock()
-	if !ok {
-		return sandbox.ErrSandboxNotFound
-	}
-	clean, err := normalizeArtifactRelPath(relPath)
-	if err != nil {
-		return err
-	}
-	target := filepath.Join(info.WorkspaceDir, filepath.FromSlash(clean))
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(target, []byte(content), 0o644)
-}
-
-func (m *mockSandboxManager) ApplyPatch(_ context.Context, sandboxID string, _ string) (string, error) {
-	m.mu.Lock()
-	_, ok := m.sandboxes[sandboxID]
-	m.mu.Unlock()
-	if !ok {
-		return "", sandbox.ErrSandboxNotFound
-	}
-	return "补丁应用成功", nil
-}
-
-func (m *mockSandboxManager) ResolveSafeArtifactPath(_ context.Context, sandboxID string, relPath string) (string, int64, error) {
-	m.mu.Lock()
-	info, ok := m.sandboxes[sandboxID]
-	m.mu.Unlock()
-	if !ok {
-		return "", 0, sandbox.ErrSandboxNotFound
-	}
-	clean, err := normalizeArtifactRelPath(relPath)
-	if err != nil {
-		return "", 0, err
-	}
-	target := filepath.Join(info.WorkspaceDir, filepath.FromSlash(clean))
-	fi, err := os.Stat(target)
-	if err != nil {
-		return "", 0, err
-	}
-	return target, fi.Size(), nil
-}
-
-func (m *mockSandboxManager) ListByUser(context.Context, int64) ([]model.SandboxInfo, error) {
-	return nil, nil
-}
-func (m *mockSandboxManager) Reset(context.Context, int64, string, bool) error { return nil }
-func (m *mockSandboxManager) Destroy(context.Context, int64, string) error     { return nil }
-func (m *mockSandboxManager) FindSandboxByIP(string) (string, int64, bool)     { return "", 0, false }
-func (m *mockSandboxManager) StartLifecycleWorker(context.Context)             {}
-func (m *mockSandboxManager) Close() error                                     { return nil }
-
 func setupTestEnv(t *testing.T, upstreamURL string, publicBaseURL string) (*Server, *http.ServeMux, *mockRepo, *mockSandboxManager, *crypto.Vault) {
 	t.Helper()
 	vault, err := crypto.NewVault("test-master-secret-key-for-harness-suite")
@@ -413,11 +565,13 @@ func setupTestEnv(t *testing.T, upstreamURL string, publicBaseURL string) (*Serv
 
 	sbx := newMockSandboxManager(t)
 	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
 	cfg.PublicBaseURL = publicBaseURL
 	cfg.Harness.SSEHeartbeatSeconds = 1
 	cfg.Harness.ArtifactTTLSeconds = 600
 
 	srv := NewServer(cfg, repo, sbx, vault, &mockNetRouter{})
+	t.Cleanup(srv.Close)
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
 	return srv, mux, repo, sbx, vault

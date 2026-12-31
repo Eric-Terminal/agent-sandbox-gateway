@@ -176,9 +176,17 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		rawMap = make(map[string]json.RawMessage)
 	}
 
-	if strings.TrimSpace(req.Model) == "" {
-		req.Model = strings.TrimSpace(auth.Channel.DefaultModel)
+	metaExt, err := extractRequestMetaExtensions(rawMap)
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid_extension", err.Error())
+		return
 	}
+	agentCtx, err := s.resolveAgentContext(r.Context(), auth, metaExt.AgentID, req.Model)
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid_agent", err.Error())
+		return
+	}
+	req.Model = agentCtx.EffectiveModel
 	if req.Model == "" {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "missing_model", "请求缺少 model 参数且渠道未配置默认模型")
 		return
@@ -188,35 +196,38 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resolvedEnv, envErr := s.resolveRequestSandboxEnv(r.Context(), auth.User.ID, r, rawMap)
+	resolvedEnv, envErr := s.resolveRequestSandboxEnvWithAgent(r.Context(), auth.User.ID, r, rawMap, agentCtx.AgentEnv)
 	if envErr != nil {
 		writeOpenAIError(w, envErr.Status, envErr.Type, envErr.Code, envErr.Message)
 		return
 	}
 
-	rehydrated, err := s.RehydrateConversation(
-		r.Context(),
-		auth.User.ID,
-		auth.Channel.ID,
-		req.Messages,
-		r.Header.Get("X-Sandbox-ID"),
-	)
+	rehydrated, err := s.RehydrateConversation(r.Context(), auth.User.ID, auth.Channel.ID, req.Messages, r.Header.Get("X-Sandbox-ID"))
 	if err != nil {
 		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "rehydrate_failed", err.Error())
 		return
 	}
 
-	upstreamMsgs := InjectSandboxSystemPrompt(rehydrated.Messages, resolvedEnv.SortedKeys...)
+	sbxSess := newSandboxSessionWithSkills(s, auth.User, rehydrated.PreferredSandboxID, agentCtx.Skills)
+	ingestedMsgs, err := s.ingestMessagesAttachments(r.Context(), auth.User.ID, sbxSess, rehydrated.Messages, metaExt.FileIDs)
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "attachment_ingest_failed", err.Error())
+		return
+	}
+	if agentCtx.Instructions != "" {
+		ingestedMsgs = prependInstructions(ingestedMsgs, agentCtx.Instructions)
+	}
+	upstreamMsgs := injectSkillsCatalogPrompt(InjectSandboxSystemPrompt(ingestedMsgs, resolvedEnv.SortedKeys...), agentCtx.Skills)
 	mergedTools := MergeToolDefinitions(req.Tools)
 
 	if req.Stream {
-		s.serveChatCompletionsStream(w, r, auth, req, rawMap, upstreamMsgs, mergedTools, rehydrated.PreferredSandboxID, resolvedEnv.EnvPairs)
+		s.serveChatCompletionsStream(w, r, auth, req, rawMap, upstreamMsgs, mergedTools, sbxSess, resolvedEnv.EnvPairs)
 		return
 	}
-	s.serveChatCompletionsNonStream(w, r, auth, req, rawMap, upstreamMsgs, mergedTools, rehydrated.PreferredSandboxID, resolvedEnv.EnvPairs)
+	s.serveChatCompletionsNonStream(w, r, auth, req, rawMap, upstreamMsgs, mergedTools, sbxSess, resolvedEnv.EnvPairs)
 }
 
-// sandboxSession 封装单次对话内的沙箱懒加载与复用状态，纯闲聊场景下绝不创建沙箱容器。
+// sandboxSession 封装单次对话内的沙箱懒加载、复用与技能包自动挂载状态，纯闲聊场景下绝不创建沙箱容器。
 type sandboxSession struct {
 	server        *Server
 	user          model.User
@@ -224,14 +235,17 @@ type sandboxSession struct {
 	acquiredID    string
 	everBoundID   string
 	sandboxLoaded bool
+	skills        []model.Skill
+	skillsMounted bool
 }
 
-func newSandboxSession(s *Server, user model.User, preferredID string) *sandboxSession {
+func newSandboxSessionWithSkills(s *Server, user model.User, preferredID string, skills []model.Skill) *sandboxSession {
 	return &sandboxSession{
 		server:      s,
 		user:        user,
 		preferredID: strings.TrimSpace(preferredID),
 		everBoundID: strings.TrimSpace(preferredID),
+		skills:      skills,
 	}
 }
 
@@ -246,6 +260,10 @@ func (ss *sandboxSession) Ensure(ctx context.Context) (string, error) {
 	ss.acquiredID = info.ID
 	ss.everBoundID = info.ID
 	ss.sandboxLoaded = true
+	if !ss.skillsMounted && len(ss.skills) > 0 {
+		ss.server.mountSkillsToSandbox(ctx, info.ID, ss.skills)
+		ss.skillsMounted = true
+	}
 	return info.ID, nil
 }
 
@@ -303,13 +321,13 @@ func (s *Server) serveChatCompletionsStream(
 	rawMap map[string]json.RawMessage,
 	upstreamMsgs []model.ChatMessage,
 	mergedTools []model.ToolDefinition,
-	preferredSandboxID string,
+	sbxSess *sandboxSession,
 	sandboxEnv []string,
 ) {
 	ctx := r.Context()
 	publicBaseURL := s.resolvePublicBaseURL(r)
-	if preferredSandboxID != "" {
-		w.Header().Set("X-Sandbox-ID", preferredSandboxID)
+	if bid := sbxSess.BoundSandboxID(); bid != "" {
+		w.Header().Set("X-Sandbox-ID", bid)
 	}
 	sw := newSSEWriter(w)
 	stopHeartbeat := sw.StartHeartbeat(ctx, time.Duration(s.cfg.Harness.SSEHeartbeatSeconds)*time.Second)
@@ -317,7 +335,6 @@ func (s *Server) serveChatCompletionsStream(
 
 	streamID := "chatcmpl-" + randomHex(12)
 	created := time.Now().Unix()
-	sbxSess := newSandboxSession(s, auth.User, preferredSandboxID)
 
 	var expandedTurn []model.ChatMessage
 	var finalContentBuf strings.Builder
@@ -563,12 +580,11 @@ func (s *Server) serveChatCompletionsNonStream(
 	rawMap map[string]json.RawMessage,
 	upstreamMsgs []model.ChatMessage,
 	mergedTools []model.ToolDefinition,
-	preferredSandboxID string,
+	sbxSess *sandboxSession,
 	sandboxEnv []string,
 ) {
 	ctx := r.Context()
 	publicBaseURL := s.resolvePublicBaseURL(r)
-	sbxSess := newSandboxSession(s, auth.User, preferredSandboxID)
 
 	var expandedTurn []model.ChatMessage
 	var reasoningTrace strings.Builder

@@ -345,7 +345,7 @@ func TestExternalMCPToolPassthrough(t *testing.T) {
 	rec1 := httptest.NewRecorder()
 	mux.ServeHTTP(rec1, req1)
 
-	if rec1.Code != http.StatusOK || len(seenToolNames) != 6 {
+	if rec1.Code != http.StatusOK || len(seenToolNames) != 7 {
 		t.Fatalf("流式 MCP 合并工具异常: code=%d tools=%v", rec1.Code, seenToolNames)
 	}
 	if !strings.Contains(rec1.Body.String(), `"mcp_weather"`) || !strings.Contains(rec1.Body.String(), `"finish_reason":"tool_calls"`) {

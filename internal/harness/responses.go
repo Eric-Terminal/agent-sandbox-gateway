@@ -80,9 +80,18 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		rawMap = make(map[string]json.RawMessage)
 	}
 
-	if strings.TrimSpace(req.Model) == "" {
-		req.Model = strings.TrimSpace(auth.Channel.DefaultModel)
+	metaExt, err := extractRequestMetaExtensions(rawMap)
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid_extension", err.Error())
+		return
 	}
+	ciContainerID, ciFileIDs := extractCodeInterpreterMeta(req.Tools)
+	agentCtx, err := s.resolveAgentContext(r.Context(), auth, metaExt.AgentID, req.Model)
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid_agent", err.Error())
+		return
+	}
+	req.Model = agentCtx.EffectiveModel
 	if req.Model == "" {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "missing_model", "请求缺少 model 参数且渠道未配置默认模型")
 		return
@@ -94,7 +103,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resolvedEnv, envErr := s.resolveRequestSandboxEnv(r.Context(), auth.User.ID, r, rawMap)
+	resolvedEnv, envErr := s.resolveRequestSandboxEnvWithAgent(r.Context(), auth.User.ID, r, rawMap, agentCtx.AgentEnv)
 	if envErr != nil {
 		writeOpenAIError(w, envErr.Status, envErr.Type, envErr.Code, envErr.Message)
 		return
@@ -118,13 +127,27 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 			preferredSandboxID = strings.TrimSpace(prevRec.SandboxID)
 		}
 	}
+	if preferredSandboxID == "" && ciContainerID != "" {
+		preferredSandboxID = ciContainerID
+	}
+
+	sbxSess := newSandboxSessionWithSkills(s, auth.User, preferredSandboxID, agentCtx.Skills)
+	allFileIDs := dedupeNonEmptyStrings(append(metaExt.FileIDs, ciFileIDs...))
+	inputMsgs, err = s.ingestMessagesAttachments(r.Context(), auth.User.ID, sbxSess, inputMsgs, allFileIDs)
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "attachment_ingest_failed", err.Error())
+		return
+	}
 
 	historyMsgs = append(historyMsgs, inputMsgs...)
+	if agentCtx.Instructions != "" {
+		historyMsgs = prependInstructions(historyMsgs, agentCtx.Instructions)
+	}
 	if strings.TrimSpace(req.Instructions) != "" {
 		historyMsgs = prependInstructions(historyMsgs, strings.TrimSpace(req.Instructions))
 	}
 
-	upstreamMsgs := InjectSandboxSystemPrompt(historyMsgs, resolvedEnv.SortedKeys...)
+	upstreamMsgs := injectSkillsCatalogPrompt(InjectSandboxSystemPrompt(historyMsgs, resolvedEnv.SortedKeys...), agentCtx.Skills)
 	clientTools := parseResponsesTools(req.Tools)
 	mergedTools := MergeToolDefinitions(clientTools)
 
@@ -145,11 +168,15 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	shouldStore := req.Store == nil || *req.Store
 	respID := "resp_" + randomHex(12)
 
-	if req.Stream {
-		s.serveResponsesStream(w, r, auth, req, respID, rawExtra, historyMsgs, upstreamMsgs, mergedTools, preferredSandboxID, resolvedEnv.EnvPairs, shouldStore)
+	if metaExt.Background {
+		s.serveResponsesBackground(w, r, auth, req, respID, rawExtra, historyMsgs, upstreamMsgs, mergedTools, sbxSess, resolvedEnv.EnvPairs)
 		return
 	}
-	s.serveResponsesNonStream(w, r, auth, req, respID, rawExtra, historyMsgs, upstreamMsgs, mergedTools, preferredSandboxID, resolvedEnv.EnvPairs, shouldStore)
+	if req.Stream {
+		s.serveResponsesStream(w, r, auth, req, respID, rawExtra, historyMsgs, upstreamMsgs, mergedTools, sbxSess, resolvedEnv.EnvPairs, shouldStore)
+		return
+	}
+	s.serveResponsesNonStream(w, r, auth, req, respID, rawExtra, historyMsgs, upstreamMsgs, mergedTools, sbxSess, resolvedEnv.EnvPairs, shouldStore)
 }
 
 func (s *Server) serveResponsesNonStream(
@@ -162,13 +189,12 @@ func (s *Server) serveResponsesNonStream(
 	historyMsgs []model.ChatMessage,
 	upstreamMsgs []model.ChatMessage,
 	mergedTools []model.ToolDefinition,
-	preferredSandboxID string,
+	sbxSess *sandboxSession,
 	sandboxEnv []string,
 	shouldStore bool,
 ) {
 	ctx := r.Context()
 	publicBaseURL := s.resolvePublicBaseURL(r)
-	sbxSess := newSandboxSession(s, auth.User, preferredSandboxID)
 	currentTools := mergedTools
 	maxSteps := s.cfg.Harness.MaxToolSteps
 
@@ -287,6 +313,7 @@ func (s *Server) serveResponsesNonStream(
 			ChannelID:          auth.Channel.ID,
 			SandboxID:          sbxSess.BoundSandboxID(),
 			Model:              finalModel,
+			Status:             "completed",
 			HistoryMessages:    historyMsgs,
 			ResponseJSON:       respJSON,
 			CreatedAt:          time.Now(),
@@ -311,14 +338,15 @@ func (s *Server) serveResponsesStream(
 	historyMsgs []model.ChatMessage,
 	upstreamMsgs []model.ChatMessage,
 	mergedTools []model.ToolDefinition,
-	preferredSandboxID string,
+	sbxSess *sandboxSession,
 	sandboxEnv []string,
 	shouldStore bool,
 ) {
 	ctx := r.Context()
 	publicBaseURL := s.resolvePublicBaseURL(r)
-	if preferredSandboxID != "" {
-		w.Header().Set("X-Sandbox-ID", preferredSandboxID)
+	boundID := sbxSess.BoundSandboxID()
+	if boundID != "" {
+		w.Header().Set("X-Sandbox-ID", boundID)
 	}
 	sw := newSSEWriter(w)
 	stopHeartbeat := sw.StartHeartbeat(ctx, time.Duration(s.cfg.Harness.SSEHeartbeatSeconds)*time.Second)
@@ -326,7 +354,6 @@ func (s *Server) serveResponsesStream(
 
 	createdAt := time.Now().Unix()
 	msgItemID := "msg_" + randomHex(10)
-	sbxSess := newSandboxSession(s, auth.User, preferredSandboxID)
 	currentTools := mergedTools
 	maxSteps := s.cfg.Harness.MaxToolSteps
 
@@ -340,7 +367,7 @@ func (s *Server) serveResponsesStream(
 			Model:              req.Model,
 			PreviousResponseID: req.PreviousResponseID,
 			Output:             []responseItem{},
-			SandboxID:          preferredSandboxID,
+			SandboxID:          boundID,
 		},
 	})
 
@@ -498,6 +525,7 @@ func (s *Server) serveResponsesStream(
 			ChannelID:          auth.Channel.ID,
 			SandboxID:          sbxSess.BoundSandboxID(),
 			Model:              finalModel,
+			Status:             "completed",
 			HistoryMessages:    historyMsgs,
 			ResponseJSON:       respJSON,
 			CreatedAt:          time.Now(),
@@ -647,6 +675,13 @@ func normalizeResponseContent(raw json.RawMessage) json.RawMessage {
 		Text string `json:"text"`
 	}
 	if err := json.Unmarshal(raw, &parts); err == nil {
+		for _, p := range parts {
+			pt := strings.ToLower(strings.TrimSpace(p.Type))
+			if pt == "file" || pt == "input_file" || pt == "image_url" || pt == "input_image" {
+				// 保留多模态文件/视觉块数组，由附件引擎后续落盘转写并保留图片视觉块
+				return raw
+			}
+		}
 		var buf strings.Builder
 		for _, p := range parts {
 			if p.Text == "" {

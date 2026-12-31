@@ -138,10 +138,18 @@ func (s *Server) authenticate(r *http.Request) (*model.ResolvedAuth, *authError)
 		plainUpstreamKey = decrypted
 	}
 
+	defaultAgentID := ""
+	if keyID > 0 {
+		if gwKey, err := s.repo.GetGatewayKeyByID(r.Context(), user.ID, keyID); err == nil && gwKey != nil {
+			defaultAgentID = strings.TrimSpace(gwKey.AgentID)
+		}
+	}
+
 	return &model.ResolvedAuth{
 		User:                *user,
 		Channel:             *channel,
 		GatewayKeyID:        keyID,
+		DefaultAgentID:      defaultAgentID,
 		PlainUpstreamAPIKey: plainUpstreamKey,
 	}, nil
 }
