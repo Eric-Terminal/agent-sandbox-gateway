@@ -78,6 +78,7 @@ func injectAssetVersion(indexHTML []byte, version string) []byte {
 		"/static/style.css",
 		"/static/app.js",
 		"/static/envs.js",
+		"/static/files_agents.js",
 		"/static/admin.js",
 	}
 	out := indexHTML

@@ -87,10 +87,24 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sandboxes", s.withActiveUser(s.handleListSandboxes))
 	mux.HandleFunc("POST /api/sandboxes/{id}/reset", s.withCSRF(s.withActiveUser(s.handleResetSandbox)))
 	mux.HandleFunc("DELETE /api/sandboxes/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteSandbox)))
+	mux.HandleFunc("GET /api/sandboxes/{id}/files", s.withActiveUser(s.handleListSandboxFiles))
+	mux.HandleFunc("POST /api/sandboxes/{id}/files", s.withCSRF(s.withActiveUser(s.handleUploadSandboxFile)))
+	mux.HandleFunc("GET /api/sandboxes/{id}/files/download", s.withActiveUser(s.handleDownloadSandboxFile))
+	mux.HandleFunc("DELETE /api/sandboxes/{id}/files", s.withCSRF(s.withActiveUser(s.handleDeleteSandboxFile)))
 
 	mux.HandleFunc("GET /api/sandbox-envs", s.withActiveUser(s.handleListSandboxEnvs))
 	mux.HandleFunc("POST /api/sandbox-envs", s.withCSRF(s.withActiveUser(s.handleUpsertSandboxEnv)))
 	mux.HandleFunc("DELETE /api/sandbox-envs/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteSandboxEnv)))
+
+	mux.HandleFunc("GET /api/skills", s.withActiveUser(s.handleListSkills))
+	mux.HandleFunc("POST /api/skills", s.withCSRF(s.withActiveUser(s.handleCreateSkill)))
+	mux.HandleFunc("PUT /api/skills/{id}", s.withCSRF(s.withActiveUser(s.handleUpdateSkill)))
+	mux.HandleFunc("DELETE /api/skills/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteSkill)))
+
+	mux.HandleFunc("GET /api/agents", s.withActiveUser(s.handleListAgents))
+	mux.HandleFunc("POST /api/agents", s.withCSRF(s.withActiveUser(s.handleCreateAgent)))
+	mux.HandleFunc("PUT /api/agents/{id}", s.withCSRF(s.withActiveUser(s.handleUpdateAgent)))
+	mux.HandleFunc("DELETE /api/agents/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteAgent)))
 
 	// 管理员用户与激活码管理接口
 	mux.HandleFunc("GET /api/admin/invites", s.withAdmin(s.handleAdminListInvites))

@@ -87,6 +87,7 @@
           <nav class="nav-tabs" aria-label="主功能导航">
             <button type="button" class="nav-tab active" data-tab="channels">API 转发与 Key</button>
             <button type="button" class="nav-tab" data-tab="sandboxes">我的沙箱</button>
+            <button type="button" class="nav-tab" data-tab="agents">Agent 与技能</button>
             <button type="button" id="nav-tab-admin" class="nav-tab hidden" data-tab="admin">用户与激活码</button>
           </nav>
         </div>
@@ -194,7 +195,38 @@
         </div>
       </section>
 
-      <!-- 标签页 3：管理员用户与激活码 -->
+      <!-- 标签页 3：Agent 与技能 -->
+      <section id="panel-agents" class="tab-panel hidden">
+        <div class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>预设 Agent 角色</h2>
+              <p class="panel-sub">把常用的提示词（System Prompt）、指定模型和技能包保存成一个预设角色。你既可以在生成 API Key 时直接绑定它，也可以在聊天软件里刷新模型列表后直接选 agt_... 当模型用。</p>
+            </div>
+            <div class="panel-head-actions">
+              <button type="button" id="btn-refresh-agents" class="btn btn-secondary btn-sm">刷新</button>
+              <button type="button" id="btn-new-agent" class="btn btn-primary btn-sm">新建 Agent</button>
+            </div>
+          </div>
+          <div id="agents-container" class="list-body"></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>技能包 (SKILL.md)</h2>
+              <p class="panel-sub">把常用的工作规范或领域手册写成 SKILL.md 挂载进沙箱。开启后只会把目录索引告诉 AI，AI 需要时才自己去读对应文件，平时聊天不白耗你的 Token。</p>
+            </div>
+            <div class="panel-head-actions">
+              <button type="button" id="btn-refresh-skills" class="btn btn-secondary btn-sm">刷新</button>
+              <button type="button" id="btn-new-skill" class="btn btn-primary btn-sm">新建技能包</button>
+            </div>
+          </div>
+          <div id="skills-container" class="list-body"></div>
+        </div>
+      </section>
+
+      <!-- 标签页 4：管理员用户与激活码 -->
       <section id="panel-admin" class="tab-panel hidden">
         <div class="panel-card">
           <div class="panel-head">
@@ -275,6 +307,13 @@
         <div class="field">
           <label for="key-channel-id">走哪个原 API</label>
           <select id="key-channel-id" required></select>
+        </div>
+        <div class="field">
+          <label for="key-agent-id">默认绑定 Agent 角色（选填）</label>
+          <select id="key-agent-id">
+            <option value="">不绑定（通用中转 Key）</option>
+          </select>
+          <span class="field-hint">绑定后，使用这把 Key 聊天时会自动套用该 Agent 的提示词、技能包和专属设置。</span>
         </div>
         <p id="key-form-error" class="form-error hidden" role="alert"></p>
         <div class="modal-actions">
@@ -391,6 +430,124 @@
     </div>
   </div>
 
+  <!-- 模态框：沙箱文件管理 (/workspace) -->
+  <div id="modal-sandbox-files" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-files-title">
+    <div class="modal-card modal-card-xl">
+      <div class="modal-head">
+        <div>
+          <h3 id="modal-files-title">沙箱文件管理 (/workspace)</h3>
+          <p id="sandbox-files-subtitle" class="field-hint mono">-</p>
+        </div>
+        <div class="panel-head-actions">
+          <input id="sandbox-file-upload-input" type="file" multiple class="hidden" />
+          <button type="button" id="btn-upload-sandbox-files" class="btn btn-primary btn-sm">上传文件到当前目录</button>
+          <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
+        </div>
+      </div>
+      <div class="file-toolbar">
+        <div class="file-path-bar">
+          <button type="button" id="btn-files-up" class="btn btn-secondary btn-sm" disabled>返回上一级</button>
+          <code id="sandbox-files-cwd" class="code-chip file-cwd">/workspace</code>
+        </div>
+        <button type="button" id="btn-files-refresh" class="btn btn-ghost btn-sm">刷新</button>
+      </div>
+      <div id="sandbox-files-list" class="file-list-box"></div>
+      <p class="field-hint">单文件最大支持 50 MiB，支持一次选择多个文件（如 CSV、Excel、PDF、代码压缩包）直接传进沙箱。</p>
+    </div>
+  </div>
+
+  <!-- 模态框：新建 / 编辑预设 Agent 角色 -->
+  <div id="modal-agent" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-agent-title">
+    <div class="modal-card modal-card-xl modal-scrollable">
+      <div class="modal-head">
+        <h3 id="modal-agent-title">新建 Agent 角色</h3>
+        <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
+      </div>
+      <form id="form-agent" class="form-stack">
+        <input type="hidden" id="agent-id" />
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="agent-name">角色名称</label>
+            <input id="agent-name" type="text" maxlength="64" placeholder="例如：Python 数据分析师" required />
+          </div>
+          <div class="field">
+            <label for="agent-model">底层模型名（选填）</label>
+            <input id="agent-model" class="mono" type="text" maxlength="128" placeholder="留空则沿用原 API 默认模型" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="agent-description">简短说明（选填）</label>
+          <input id="agent-description" type="text" maxlength="512" placeholder="例如：擅长清洗 CSV 表格、运行统计分析并输出图表" />
+        </div>
+        <div class="field">
+          <label for="agent-instructions">系统提示词 (Instructions)</label>
+          <textarea id="agent-instructions" rows="5" placeholder="写下你想固定给 AI 的角色设定、输出风格或操作要求..."></textarea>
+        </div>
+        <div class="field">
+          <label>挂载技能包（可多选）</label>
+          <div id="agent-skills-checklist" class="skill-checklist"></div>
+        </div>
+        <div class="field">
+          <div class="field-head-inline">
+            <label>专属环境变量（选填，加密保存）</label>
+            <button type="button" id="btn-add-agent-env" class="btn btn-secondary btn-sm">+ 添加一项</button>
+          </div>
+          <div id="agent-preserve-env-box" class="preserve-env-box hidden">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="agent-preserve-env" checked />
+              <span id="agent-preserve-env-text">保留当前已保存的加密变量不变</span>
+            </label>
+          </div>
+          <div id="agent-env-rows" class="env-kv-list"></div>
+          <span class="field-hint">仅在这个 Agent 运行代码时生效，变量值会加密存放。</span>
+        </div>
+        <p id="agent-form-error" class="form-error hidden" role="alert"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost js-close-modal">取消</button>
+          <button type="submit" id="btn-save-agent" class="btn btn-primary">保存角色</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 模态框：新建 / 编辑技能包 (SKILL.md) -->
+  <div id="modal-skill" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-skill-title">
+    <div class="modal-card modal-card-xl modal-scrollable">
+      <div class="modal-head">
+        <h3 id="modal-skill-title">新建技能包</h3>
+        <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
+      </div>
+      <form id="form-skill" class="form-stack">
+        <input type="hidden" id="skill-id" />
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="skill-name">技能标识 (Slug)</label>
+            <input id="skill-name" class="mono" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如：data-analyst" required />
+            <span id="skill-name-hint" class="field-hint">2~64 位小写字母、数字或连字符（如 data-analyst）。</span>
+          </div>
+          <div class="field">
+            <label for="skill-description">一句话简介</label>
+            <input id="skill-description" type="text" maxlength="512" placeholder="告诉 AI 什么时候该打开这份手册" required />
+          </div>
+        </div>
+        <div class="field">
+          <label for="skill-content">手册内容 (SKILL.md)</label>
+          <textarea id="skill-content" class="mono" rows="10" placeholder="# 数据分析规范&#10;&#10;1. 先检查字段缺失值与编码..." required></textarea>
+          <span class="field-hint">支持 Markdown，单份内容上限 128 KB。</span>
+        </div>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="skill-enabled" checked />
+          <span>启用此技能包（停用后不会挂载到沙箱）</span>
+        </label>
+        <p id="skill-form-error" class="form-error hidden" role="alert"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost js-close-modal">取消</button>
+          <button type="submit" id="btn-save-skill" class="btn btn-primary">保存技能包</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- 模态框：危险操作二次确认 -->
   <div id="modal-confirm" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-confirm-title">
     <div class="modal-card">
@@ -411,6 +568,7 @@
 
   <script src="/static/app.js"></script>
   <script src="/static/envs.js"></script>
+  <script src="/static/files_agents.js"></script>
   <script src="/static/admin.js"></script>
 </body>
 </html>

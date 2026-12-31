@@ -164,6 +164,7 @@ func main() {
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		slog.Warn("关闭主 HTTP 服务超时", "err", err)
 	}
+	harnessSrv.Close()
 	if egressProxy != nil {
 		if err := egressProxy.Shutdown(shutdownCtx); err != nil {
 			slog.Warn("关闭沙箱出站代理超时", "err", err)

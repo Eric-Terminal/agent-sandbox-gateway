@@ -30,6 +30,8 @@ type mockRepo struct {
 	channels             map[int64]*model.UpstreamChannel
 	keys                 map[int64]*model.GatewayKey
 	sandboxEnvs          map[int64]*model.SandboxEnvVar
+	skills               map[string]*model.Skill
+	agents               map[string]*model.AgentProfile
 	sandboxes            map[string]*model.SandboxInfo
 }
 
@@ -51,6 +53,8 @@ func newMockRepo() *mockRepo {
 		channels:     make(map[int64]*model.UpstreamChannel),
 		keys:         make(map[int64]*model.GatewayKey),
 		sandboxEnvs:  make(map[int64]*model.SandboxEnvVar),
+		skills:       make(map[string]*model.Skill),
+		agents:       make(map[string]*model.AgentProfile),
 		sandboxes:    make(map[string]*model.SandboxInfo),
 	}
 }
@@ -359,6 +363,17 @@ func (m *mockRepo) CreateGatewayKey(_ context.Context, key *model.GatewayKey) (*
 	return &out, nil
 }
 
+func (m *mockRepo) GetGatewayKeyByID(_ context.Context, userID, keyID int64) (*model.GatewayKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k, ok := m.keys[keyID]
+	if !ok || k.UserID != userID {
+		return nil, store.ErrNotFound
+	}
+	cp := *k
+	return &cp, nil
+}
+
 func (m *mockRepo) ListGatewayKeys(_ context.Context, userID int64) ([]model.GatewayKey, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -368,6 +383,11 @@ func (m *mockRepo) ListGatewayKeys(_ context.Context, userID int64) ([]model.Gat
 			cp := *k
 			if ch, ok := m.channels[k.ChannelID]; ok {
 				cp.ChannelName = ch.Name
+			}
+			if k.AgentID != "" {
+				if ag, ok := m.agents[k.AgentID]; ok {
+					cp.AgentName = ag.Name
+				}
 			}
 			res = append(res, cp)
 		}
@@ -439,12 +459,8 @@ func (m *mockRepo) DeleteUserSandboxEnv(_ context.Context, userID, envID int64) 
 	delete(m.sandboxEnvs, envID)
 	return nil
 }
-func (m *mockRepo) UpsertSandbox(_ context.Context, _ *model.SandboxInfo) error           { return nil }
-func (m *mockRepo) GetSandbox(_ context.Context, _ string) (*model.SandboxInfo, error)    { return nil, store.ErrNotFound }
-func (m *mockRepo) ListSandboxesByUser(_ context.Context, _ int64) ([]model.SandboxInfo, error) { return nil, nil }
-func (m *mockRepo) ListAllSandboxes(_ context.Context) ([]model.SandboxInfo, error)       { return nil, nil }
-func (m *mockRepo) DeleteSandboxRecord(_ context.Context, _ string) error                 { return nil }
-func (m *mockRepo) SaveTurnTrajectory(_ context.Context, _ *model.TurnTrajectory) error   { return nil }
+
+func (m *mockRepo) SaveTurnTrajectory(_ context.Context, _ *model.TurnTrajectory) error { return nil }
 func (m *mockRepo) GetTurnTrajectoriesByHashes(_ context.Context, _ int64, _ []string) (map[string]model.TurnTrajectory, error) {
 	return nil, nil
 }
@@ -487,9 +503,6 @@ func (m *mockSandboxManager) ReadFile(_ context.Context, _, _ string, _, _ int) 
 func (m *mockSandboxManager) WriteFile(_ context.Context, _, _, _ string) error { return errors.New("not implemented") }
 func (m *mockSandboxManager) ApplyPatch(_ context.Context, _, _ string) (string, error) {
 	return "", errors.New("not implemented")
-}
-func (m *mockSandboxManager) ResolveSafeArtifactPath(_ context.Context, _, _ string) (string, int64, error) {
-	return "", 0, errors.New("not implemented")
 }
 func (m *mockSandboxManager) ListByUser(_ context.Context, userID int64) ([]model.SandboxInfo, error) {
 	m.mu.Lock()

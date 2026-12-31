@@ -18,12 +18,12 @@
 │     • 首次空库引导创建管理员 + 邀请激活码核销注册（防公网恶意刷号）+ 单用户并发沙箱配额控制 │
 │     • BYOK 多上游渠道管理：上游 API Key 经 AES-256-GCM 加密存储，绝不落盘明文、绝不注入沙箱 │
 │                                                                                              │
-│  2. 双协议 Harness 与无状态轨迹水合引擎 (/v1/*, /artifacts/*)                                │
-│     • 内置 5 项原子工具 (sandbox_bash / apply_patch / read_file / write_file / export_file)  │
-│     • 客户端本地 MCP 工具与云端内置沙箱工具自动分流、无损共存                                │
-│     • 前缀锚点哈希 (AnchorHash) + 轨迹水合展开 (Trajectory Rehydration)：                    │
-│       普通无状态客户端次轮仅回传纯文本历史时，自动找回原沙箱并向模型还原完整工具操作链       │
-│     • SSE reasoning_content 实时直播执行进度 + 5s `: ping` 注释心跳（防反向代理空闲断流）    │
+│  2. 多协议 Harness 与无状态轨迹水合引擎 (/v1/*, /artifacts/*)                                │
+│     • 内置 6 项工具 (bash / python常驻内核 / apply_patch / read_file / write_file / export)  │
+│     • 双向文件通道：/v1/files、/v1/containers 及聊天消息内嵌文件附件自动落盘至 /workspace    │
+│     • 异步长任务会话 (/v1/agents/sessions & background:true)：断线游标续传、中途插话与取消   │
+│     • Agent 角色蓝图 (/v1/agents) 与 SKILL.md 技能包 (/v1/skills) 渐进式披露挂载             │
+│     • 前缀锚点哈希 + 轨迹水合展开：无状态客户端次轮仅回传纯文本时自动找回沙箱并还原工具链    │
 │                                                                                              │
 │  3. 沙箱运行时引擎 (Docker Engine Socket + gVisor runsc)                                     │
 │     • 无需宿主机开启嵌套虚拟化 (/dev/kvm)，基于 gVisor systrap 用户态内核强隔离系统调用      │
@@ -183,7 +183,24 @@ cp config.example.json config.json
 | 工具名称 | 功能说明 |
 | :--- | :--- |
 | `sandbox_bash` | 在持久化 `/workspace` 目录执行 Shell 命令，带超时强杀与超 32KB 头尾保留截断保护 |
+| `sandbox_python` | 在常驻有状态 Python 3 REPL 守护内核中运行代码，跨步与跨轮保留内存变量/DataFrame，自动捕获生成图表并签发下载链接 |
 | `sandbox_apply_patch` | 应用结构化代码补丁（同时支持 V4A `*** Begin Patch` 语法与标准 Unified Diff），原子两阶段写入 |
 | `sandbox_read_file` | 按行号范围分页读取 `/workspace` 内文件并附带行号 |
 | `sandbox_write_file` | 在 `/workspace` 内创建或覆盖写入文本文件（自动创建父目录） |
 | `sandbox_export_file` | 为沙箱内生成的图片、报表或构建产物签发短效 HMAC-SHA256 签名下载链接 (`/artifacts/...`) |
+
+---
+
+## 进阶 OpenAI Agents / Containers / Files 接口支持
+
+- **文件投喂与工作区管理**：
+  - 兼容 `POST/GET/DELETE /v1/files` 与 `/v1/containers`、`/v1/containers/{id}/files`；
+  - 普通聊天客户端在 `/v1/chat/completions` 或 `/v1/responses` 消息中直接附带 `file` / `input_file` 数据块（或传 `file_ids`）时，网关自动将附件写入对应会话沙箱的 `/workspace/uploads/` 并向模型注入文件路径说明；
+  - Web 控制台「我的沙箱」内置可视化文件管理器，支持浏览器直传、浏览、下载与删除工作区文件。
+- **Agent 预设角色与 `SKILL.md` 技能包**：
+  - 支持通过控制台「Agent 与技能」页或 `/v1/agents`、`/v1/skills` 接口管理预设角色与 Markdown 技能规范；
+  - 启用的技能包自动写入沙箱 `/workspace/.agents/skills/<name>/SKILL.md`，系统提示词仅注入紧凑目录索引供模型按需读取；
+  - 生成中转 `ek_` Key 时可直接绑定默认 Agent，同时 `GET /v1/models` 会自动列出用户的 `agt_...` 角色供任意聊天客户端下拉选用。
+- **后台异步会话与断线续传 (`/v1/agents/sessions` & `background: true`)**：
+  - 支持 `POST /v1/responses` 传 `"background": true` 后台运行并通过 `GET /v1/responses/{id}` 轮询或 `POST /v1/responses/{id}/cancel` 取消；
+  - 支持 `POST /v1/agents/sessions` 创建持久化会话，通过 `POST /v1/agents/sessions/{id}/events` 发送 `input`（脱离客户端连接后台独立运行）、`steering`（运行中途插话纠偏）或 `cancel`（紧急中断），并通过 `GET /v1/agents/sessions/{id}/events?after_seq=N&stream=true`（或 `Last-Event-ID`）实现断网零丢失 SSE 续传。

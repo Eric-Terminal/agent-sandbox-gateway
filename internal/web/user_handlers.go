@@ -22,6 +22,7 @@ type channelPayload struct {
 type createKeyPayload struct {
 	Name      string `json:"name"`
 	ChannelID int64  `json:"channel_id"`
+	AgentID   string `json:"agent_id"`
 }
 
 type resetSandboxPayload struct {
@@ -217,12 +218,15 @@ func (s *ConsoleServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		keys = []model.GatewayKey{}
 	}
 
-	// 若底层仓储未联表填充渠道名称，则在此补全以便前端展示。
+	// 若底层仓储未联表填充渠道名称或 Agent 名称，则在此补全以便前端展示。
 	needChannelNames := false
+	needAgentNames := false
 	for i := range keys {
 		if keys[i].ChannelName == "" {
 			needChannelNames = true
-			break
+		}
+		if keys[i].AgentID != "" && keys[i].AgentName == "" {
+			needAgentNames = true
 		}
 	}
 	if needChannelNames {
@@ -234,6 +238,19 @@ func (s *ConsoleServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
 			for i := range keys {
 				if keys[i].ChannelName == "" {
 					keys[i].ChannelName = byID[keys[i].ChannelID]
+				}
+			}
+		}
+	}
+	if needAgentNames {
+		if agents, err := s.repo.ListAgentProfiles(r.Context(), user.ID); err == nil {
+			byID := make(map[string]string, len(agents))
+			for _, ag := range agents {
+				byID[ag.ID] = ag.Name
+			}
+			for i := range keys {
+				if keys[i].AgentID != "" && keys[i].AgentName == "" {
+					keys[i].AgentName = byID[keys[i].AgentID]
 				}
 			}
 		}
@@ -270,6 +287,21 @@ func (s *ConsoleServer) handleCreateKey(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	agentID := strings.TrimSpace(req.AgentID)
+	agentName := ""
+	if agentID != "" {
+		ag, err := s.repo.GetAgentProfile(r.Context(), user.ID, agentID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "指定的 Agent 角色不存在")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "校验 Agent 角色失败")
+			return
+		}
+		agentName = ag.Name
+	}
+
 	plainKey, prefix, hash, err := crypto.GenerateGatewayKey()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "生成网关密钥失败")
@@ -280,6 +312,8 @@ func (s *ConsoleServer) handleCreateKey(w http.ResponseWriter, r *http.Request) 
 		UserID:      user.ID,
 		ChannelID:   ch.ID,
 		ChannelName: ch.Name,
+		AgentID:     agentID,
+		AgentName:   agentName,
 		Name:        name,
 		KeyPrefix:   prefix,
 		KeyHash:     hash,
@@ -290,6 +324,9 @@ func (s *ConsoleServer) handleCreateKey(w http.ResponseWriter, r *http.Request) 
 	}
 	if created.ChannelName == "" {
 		created.ChannelName = ch.Name
+	}
+	if created.AgentID != "" && created.AgentName == "" {
+		created.AgentName = agentName
 	}
 
 	// 明文 ek_ 密钥仅在此次签发响应中返回一次，服务端只保存其 SHA-256 哈希。

@@ -283,7 +283,7 @@
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tab);
     });
-    ["channels", "sandboxes", "admin"].forEach((name) => {
+    ["channels", "sandboxes", "agents", "admin"].forEach((name) => {
       $(`panel-${name}`).classList.toggle("hidden", name !== tab);
     });
 
@@ -292,6 +292,7 @@
       loadSandboxes();
       window.ASGEnvPanel?.load();
     }
+    else if (tab === "agents") window.ASGFilesAgentsPanel?.load();
     else if (tab === "admin") window.ASGAdminPanel?.load();
   }
 
@@ -344,6 +345,7 @@
     state.sandboxes = [];
     state.sandboxPolicy = null;
     window.ASGEnvPanel?.reset();
+    window.ASGFilesAgentsPanel?.reset();
     window.ASGAdminPanel?.reset();
     await enterAuthView();
     showToast("已退出登录");
@@ -470,12 +472,16 @@
     }
     container.innerHTML = state.keys.map((k) => {
       const lastUsed = k.last_used_at ? `最近使用 ${formatTime(k.last_used_at)}` : "尚未使用";
+      const agentBadge = k.agent_id
+        ? `<span class="badge badge-accent" title="${escapeHTML(k.agent_id)}">Agent: ${escapeHTML(k.agent_name || k.agent_id)}</span>`
+        : "";
       return `
         <div class="row-item">
           <div class="row-main">
             <div class="row-title-line">
               <span class="row-title">${escapeHTML(k.name)}</span>
               <span class="badge badge-info">${escapeHTML(k.channel_name || `原 API #${k.channel_id}`)}</span>
+              ${agentBadge}
             </div>
             <div class="row-meta">
               <span class="code-chip">${escapeHTML(k.key_prefix)}</span>
@@ -507,7 +513,7 @@
     });
   }
 
-  function openCreateKeyModal() {
+  async function openCreateKeyModal() {
     if (state.channels.length === 0) {
       showToast("请先在上方至少添加一个原 API", "error");
       return;
@@ -517,6 +523,7 @@
     $("key-channel-id").innerHTML = state.channels
       .map((ch) => `<option value="${ch.id}">${escapeHTML(ch.name)} (${escapeHTML(ch.base_url)})</option>`)
       .join("");
+    await window.ASGFilesAgentsPanel?.populateKeyAgentSelect();
     openModal("modal-create-key");
     $("key-name").focus();
   }
@@ -526,10 +533,13 @@
     hideError("key-form-error");
     const name = $("key-name").value.trim();
     const channelID = Number($("key-channel-id").value);
+    const agentID = ($("key-agent-id")?.value || "").trim();
+    const payload = { name, channel_id: channelID };
+    if (agentID) payload.agent_id = agentID;
     const btn = $("btn-submit-key");
     btn.disabled = true;
     try {
-      const data = await apiRequest("POST", "/api/keys", { name, channel_id: channelID });
+      const data = await apiRequest("POST", "/api/keys", payload);
       closeAllModals();
       await loadChannelsAndKeys();
       $("reveal-base-url").textContent = getOpenAIBaseURL();
@@ -623,12 +633,19 @@
             </div>
           </div>
           <div class="row-actions">
+            <button type="button" class="btn btn-secondary btn-sm js-sbx-files" data-id="${escapeHTML(sb.id)}">文件管理</button>
             <button type="button" class="btn btn-secondary btn-sm js-sbx-restart" data-id="${escapeHTML(sb.id)}">重启（保留文件）</button>
             <button type="button" class="btn btn-secondary btn-sm js-sbx-wipe" data-id="${escapeHTML(sb.id)}">清空文件</button>
             <button type="button" class="btn btn-danger-outline btn-sm js-sbx-delete" data-id="${escapeHTML(sb.id)}">删除</button>
           </div>
         </div>`;
     }).join("");
+
+    container.querySelectorAll(".js-sbx-files").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        window.ASGFilesAgentsPanel?.openSandboxFiles(btn.dataset.id);
+      });
+    });
 
     container.querySelectorAll(".js-sbx-restart").forEach((btn) => {
       btn.addEventListener("click", async () => {
