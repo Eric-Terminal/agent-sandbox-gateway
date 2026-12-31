@@ -97,7 +97,7 @@
     }
 
     if (envs.length === 0) {
-      container.innerHTML = `<div class="empty-state">尚未配置预设环境变量。点击右上角「添加变量」保存 API 令牌或运行期配置。</div>`;
+      container.innerHTML = `<div class="empty-state">还没有添加环境变量。点击右上角「添加变量」，可以预先存好令牌或配置供 AI 跑脚本时使用。</div>`;
       return;
     }
 
@@ -136,8 +136,8 @@
         const target = envs.find((item) => String(item.id) === btn.dataset.id);
         if (!target) return;
         c.openConfirm({
-          title: "删除预设环境变量",
-          desc: `确定删除环境变量「${target.key}」？删除后后续沙箱命令执行将不再自动注入此变量。`,
+          title: "删除环境变量",
+          desc: `确定删除环境变量「${target.key}」？删除后，之后在沙箱里跑代码时将不再自动带上它。`,
           okText: "确认删除",
           onConfirm: async () => {
             await c.apiRequest("DELETE", `/api/sandbox-envs/${target.id}`);
@@ -163,7 +163,7 @@
     keyInput.readOnly = isEditMode;
 
     $("env-value").value = "";
-    $("env-value").placeholder = isEditMode ? "输入新的变量值以覆盖原值" : "输入敏感凭证或配置值";
+    $("env-value").placeholder = isEditMode ? "输入新的变量值以覆盖原值" : "输入令牌或配置值";
     setValueVisible(false);
 
     $("env-description").value = isEditMode ? (existing.description || "") : "";

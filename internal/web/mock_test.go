@@ -452,9 +452,11 @@ func (m *mockRepo) SaveResponseRecord(_ context.Context, _ *model.ResponseRecord
 func (m *mockRepo) GetResponseRecord(_ context.Context, _ int64, _ string) (*model.ResponseRecord, error) {
 	return nil, store.ErrNotFound
 }
-func (m *mockRepo) Close() error { return nil }
+func (m *mockRepo) DeleteSandboxTrajectories(_ context.Context, _ string) error { return nil }
+func (m *mockRepo) PruneExpiredData(_ context.Context, _, _ time.Time) error    { return nil }
+func (m *mockRepo) Close() error                                                { return nil }
 
-// mockSandboxManager 模拟沙箱列表查询与重置行为。
+// mockSandboxManager 模拟沙箱列表查询、重置与彻底销毁行为。
 type mockSandboxManager struct {
 	mu           sync.Mutex
 	items        map[string]model.SandboxInfo
@@ -462,6 +464,10 @@ type mockSandboxManager struct {
 		userID int64
 		id     string
 		wipe   bool
+	}
+	destroyRecords []struct {
+		userID int64
+		id     string
 	}
 }
 
@@ -514,6 +520,20 @@ func (m *mockSandboxManager) Reset(_ context.Context, userID int64, sandboxID st
 		item.State = model.SandboxStopped
 		m.items[sandboxID] = item
 	}
+	return nil
+}
+func (m *mockSandboxManager) Destroy(_ context.Context, userID int64, sandboxID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.items[sandboxID]
+	if !ok || item.UserID != userID {
+		return sandbox.ErrSandboxNotFound
+	}
+	m.destroyRecords = append(m.destroyRecords, struct {
+		userID int64
+		id     string
+	}{userID: userID, id: sandboxID})
+	delete(m.items, sandboxID)
 	return nil
 }
 func (m *mockSandboxManager) FindSandboxByIP(_ string) (string, int64, bool) { return "", 0, false }

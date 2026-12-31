@@ -14,7 +14,7 @@
     const used = Number(inv.used_count || 0);
     const max = Number(inv.max_uses || 1);
     if (used >= max) {
-      return { label: `已用尽 ${used}/${max}`, cls: "badge-neutral", available: false };
+      return { label: `已用完 ${used}/${max}`, cls: "badge-neutral", available: false };
     }
     if (inv.expires_at) {
       const exp = new Date(inv.expires_at);
@@ -45,10 +45,10 @@
     const availableCount = invites.filter((inv) => getInviteStatus(inv).available).length;
     $("admin-invites-summary").textContent = invites.length > 0
       ? `共 ${invites.length} 个激活码，当前可用 ${availableCount} 个。`
-      : "签发注册激活码并预设并发沙箱配额，凭有效激活码注册后将直接激活。";
+      : "生成注册激活码并设置最多同时运行的沙箱数，朋友凭码注册后可直接开始使用。";
 
     if (invites.length === 0) {
-      container.innerHTML = `<div class="empty-state">暂无注册激活码。点击右上角「生成激活码」创建邀请凭证。</div>`;
+      container.innerHTML = `<div class="empty-state">还没有激活码。点击右上角「生成激活码」发给要邀请的朋友。</div>`;
       return;
     }
 
@@ -64,7 +64,7 @@
             <div class="row-title-line">
               <span class="code-chip invite-code-chip">${c.escapeHTML(inv.code)}</span>
               <span class="badge ${st.cls}"><span class="dot"></span>${c.escapeHTML(st.label)}</span>
-              <span class="badge badge-info">配额 ${Number(inv.max_concurrent_sandboxes || 0)}</span>
+              <span class="badge badge-info">最多同时运行 ${Number(inv.max_concurrent_sandboxes || 0)} 个沙箱</span>
             </div>
             <div class="row-meta">
               ${noteHTML}
@@ -74,7 +74,7 @@
           </div>
           <div class="row-actions">
             <button type="button" class="btn btn-secondary btn-sm js-copy-invite" data-code="${c.escapeHTML(inv.code)}">复制激活码</button>
-            <button type="button" class="btn btn-secondary btn-sm js-copy-invite-link" data-code="${c.escapeHTML(inv.code)}">复制注册链接</button>
+            <button type="button" class="btn btn-secondary btn-sm js-copy-invite-link" data-code="${c.escapeHTML(inv.code)}">复制带码注册链接</button>
             <button type="button" class="btn btn-danger-outline btn-sm js-del-invite" data-id="${inv.id}">删除</button>
           </div>
         </div>`;
@@ -140,7 +140,7 @@
       return;
     }
     if (!Number.isInteger(quota) || quota < 1 || quota > 32) {
-      c.showError("invite-form-error", "分配沙箱并发配额需为 1 到 32 之间的整数");
+      c.showError("invite-form-error", "最多同时运行沙箱数需为 1 到 32 之间的整数");
       return;
     }
 
@@ -231,10 +231,10 @@
           </div>
           <div class="row-actions">
             <label class="quota-inline">
-              <span>并发配额</span>
+              <span>最多同时运行沙箱数</span>
               <input type="number" min="1" max="100" value="${u.max_concurrent_sandboxes}" class="quota-input js-quota-val" data-id="${u.id}" />
             </label>
-            <button type="button" class="btn btn-secondary btn-sm js-save-quota" data-id="${u.id}">保存配额</button>
+            <button type="button" class="btn btn-secondary btn-sm js-save-quota" data-id="${u.id}">保存</button>
             ${statusBtn}
           </div>
         </div>`;
@@ -245,14 +245,14 @@
         const id = Number(btn.dataset.id);
         const quota = Number(container.querySelector(`.js-quota-val[data-id="${id}"]`)?.value);
         if (!Number.isInteger(quota) || quota < 1 || quota > 100) {
-          c.showToast("配额需为 1 到 100 之间的整数", "error");
+          c.showToast("最多同时运行沙箱数需为 1 到 100 之间的整数", "error");
           return;
         }
         btn.disabled = true;
         try {
           const data = await c.apiRequest("PATCH", `/api/admin/users/${id}`, { max_concurrent_sandboxes: quota });
           if (data.user) c.updateCurrentUser(data.user);
-          c.showToast("并发配额已更新", "success");
+          c.showToast("已更新最多同时运行沙箱数", "success");
           await loadUsers();
         } catch (err) {
           c.showToast(err.message, "error");
@@ -276,7 +276,7 @@
         if (nextStatus === "disabled") {
           c.openConfirm({
             title: "禁用账号",
-            desc: `确定禁用账号「${target.username}」？禁用后将立即强制下线其控制台会话并阻断其网关密钥请求。`,
+            desc: `确定禁用账号「${target.username}」？禁用后对方会立即退出登录，名下的 API Key 也会停止生效。`,
             okText: "确认禁用",
             onConfirm: doUpdate,
           });

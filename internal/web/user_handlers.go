@@ -28,6 +28,14 @@ type resetSandboxPayload struct {
 	WipeWorkspace bool `json:"wipe_workspace"`
 }
 
+// sandboxPolicyResponse 向前端暴露当前生效的沙箱自动冷却与清理阈值，用于展示可读的清理说明。
+type sandboxPolicyResponse struct {
+	StopIdleMinutes  int `json:"stop_idle_minutes"`
+	ArchiveIdleHours int `json:"archive_idle_hours"`
+	ExpireIdleHours  int `json:"expire_idle_hours"`
+	MaxRetained      int `json:"max_retained"`
+}
+
 func (s *ConsoleServer) handleListChannels(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r.Context())
 	channels, err := s.repo.ListUpstreamChannels(r.Context(), user.ID)
@@ -321,7 +329,16 @@ func (s *ConsoleServer) handleListSandboxes(w http.ResponseWriter, r *http.Reque
 	if list == nil {
 		list = []model.SandboxInfo{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sandboxes": list})
+	policy := sandboxPolicyResponse{
+		StopIdleMinutes:  s.cfg.Sandbox.StopIdleMinutes,
+		ArchiveIdleHours: s.cfg.Sandbox.ArchiveIdleHours,
+		ExpireIdleHours:  s.cfg.Sandbox.ExpireIdleHours,
+		MaxRetained:      s.cfg.Sandbox.MaxRetainedPerUser,
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sandboxes": list,
+		"policy":    policy,
+	})
 }
 
 func (s *ConsoleServer) handleResetSandbox(w http.ResponseWriter, r *http.Request) {
@@ -346,6 +363,26 @@ func (s *ConsoleServer) handleResetSandbox(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "重置沙箱失败: "+err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *ConsoleServer) handleDeleteSandbox(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r.Context())
+	sandboxID := strings.TrimSpace(r.PathValue("id"))
+	if sandboxID == "" {
+		writeError(w, http.StatusBadRequest, "沙箱 ID 不能为空")
+		return
+	}
+
+	if err := s.sbx.Destroy(r.Context(), user.ID, sandboxID); err != nil {
+		if errors.Is(err, sandbox.ErrSandboxNotFound) {
+			writeError(w, http.StatusNotFound, "沙箱不存在或无权操作")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "删除沙箱失败: "+err.Error())
 		return
 	}
 

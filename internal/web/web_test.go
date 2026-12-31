@@ -678,3 +678,111 @@ func TestSandboxEnvManagement(t *testing.T) {
 		t.Fatalf("重复删除已移除的环境变量应返回 404，实际 %d", delAgainRR.Code)
 	}
 }
+
+func TestSandboxDeleteAndPolicy(t *testing.T) {
+	env := newTestEnv(t)
+
+	// 初始化管理员账号并创建一个普通成员，用于验证本人删除与跨用户隔离。
+	regAdmin := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
+		"username": "sbx_admin",
+		"password": "AdminPassword123!",
+	}, nil, true)
+	if regAdmin.Code != http.StatusCreated {
+		t.Fatalf("初始化管理员失败: %d %s", regAdmin.Code, regAdmin.Body.String())
+	}
+	adminCookie := findSessionCookie(t, regAdmin)
+
+	inv, err := env.repo.CreateInviteCode(context.Background(), &model.InviteCode{
+		Code:                   "ASG-DEL-TEST-0001",
+		MaxUses:                1,
+		MaxConcurrentSandboxes: 3,
+	})
+	if err != nil {
+		t.Fatalf("预置激活码失败: %v", err)
+	}
+	regUser := env.doJSON(t, http.MethodPost, "/api/auth/register", map[string]string{
+		"username":    "sbx_member",
+		"password":    "MemberPassword123!",
+		"invite_code": inv.Code,
+	}, nil, true)
+	if regUser.Code != http.StatusCreated {
+		t.Fatalf("注册成员失败: %d %s", regUser.Code, regUser.Body.String())
+	}
+	memberCookie := findSessionCookie(t, regUser)
+
+	now := time.Now().UTC()
+	env.sbx.items["sbx_admin_01"] = model.SandboxInfo{
+		ID:           "sbx_admin_01",
+		UserID:       1,
+		State:        model.SandboxStopped,
+		DiskQuotaMB:  2048,
+		LastActiveAt: now,
+		CreatedAt:    now,
+	}
+	env.sbx.items["sbx_member_01"] = model.SandboxInfo{
+		ID:           "sbx_member_01",
+		UserID:       2,
+		State:        model.SandboxHot,
+		DiskQuotaMB:  2048,
+		LastActiveAt: now,
+		CreatedAt:    now,
+	}
+
+	// GET /api/sandboxes 应返回当前生效的自动清理策略元数据。
+	listRR := env.doJSON(t, http.MethodGet, "/api/sandboxes", nil, adminCookie, false)
+	if listRR.Code != http.StatusOK {
+		t.Fatalf("获取沙箱列表失败: %d %s", listRR.Code, listRR.Body.String())
+	}
+	var listResp struct {
+		Sandboxes []model.SandboxInfo   `json:"sandboxes"`
+		Policy    sandboxPolicyResponse `json:"policy"`
+	}
+	if err := json.Unmarshal(listRR.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("解析沙箱列表响应失败: %v", err)
+	}
+	if len(listResp.Sandboxes) != 1 || listResp.Sandboxes[0].ID != "sbx_admin_01" {
+		t.Fatalf("沙箱列表内容不符合预期: %+v", listResp.Sandboxes)
+	}
+	if listResp.Policy.StopIdleMinutes != 30 ||
+		listResp.Policy.ArchiveIdleHours != 72 ||
+		listResp.Policy.ExpireIdleHours != 720 ||
+		listResp.Policy.MaxRetained != 15 {
+		t.Fatalf("沙箱清理策略元数据不符合预期: %+v", listResp.Policy)
+	}
+
+	// 未登录返回 401，缺少 CSRF 头返回 403。
+	if rr := env.doJSON(t, http.MethodDelete, "/api/sandboxes/sbx_admin_01", nil, nil, true); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("未登录删除沙箱应返回 401，实际 %d", rr.Code)
+	}
+	if rr := env.doJSON(t, http.MethodDelete, "/api/sandboxes/sbx_admin_01", nil, adminCookie, false); rr.Code != http.StatusForbidden {
+		t.Fatalf("缺少防 CSRF 头删除沙箱应返回 403，实际 %d", rr.Code)
+	}
+
+	// 跨用户尝试删除他人沙箱应返回 404 且不能误删。
+	if rr := env.doJSON(t, http.MethodDelete, "/api/sandboxes/sbx_admin_01", nil, memberCookie, true); rr.Code != http.StatusNotFound {
+		t.Fatalf("删除他人沙箱应返回 404，实际 %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// 正常删除本人沙箱应返回 200 {"ok": true} 并彻底移除。
+	delRR := env.doJSON(t, http.MethodDelete, "/api/sandboxes/sbx_admin_01", nil, adminCookie, true)
+	if delRR.Code != http.StatusOK {
+		t.Fatalf("删除本人沙箱期望 200，实际 %d: %s", delRR.Code, delRR.Body.String())
+	}
+	var delResp struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.Unmarshal(delRR.Body.Bytes(), &delResp); err != nil || !delResp.OK {
+		t.Fatalf("删除沙箱响应体应为 {\"ok\":true}，实际: %s", delRR.Body.String())
+	}
+	if len(env.sbx.destroyRecords) != 1 || env.sbx.destroyRecords[0].id != "sbx_admin_01" {
+		t.Fatalf("Destroy 调用记录异常: %+v", env.sbx.destroyRecords)
+	}
+
+	// 删除不存在或已删除的沙箱应返回 404。
+	if rr := env.doJSON(t, http.MethodDelete, "/api/sandboxes/sbx_admin_01", nil, adminCookie, true); rr.Code != http.StatusNotFound {
+		t.Fatalf("重复删除已销毁沙箱应返回 404，实际 %d", rr.Code)
+	}
+	if rr := env.doJSON(t, http.MethodDelete, "/api/sandboxes/sbx_nonexistent", nil, adminCookie, true); rr.Code != http.StatusNotFound {
+		t.Fatalf("删除不存在沙箱应返回 404，实际 %d", rr.Code)
+	}
+}

@@ -11,6 +11,7 @@
     channels: [],
     keys: [],
     sandboxes: [],
+    sandboxPolicy: null,
     confirmCallback: null,
   };
 
@@ -266,7 +267,7 @@
     }
 
     $("topbar-username").textContent = user.username;
-    $("topbar-quota").textContent = `并发配额 ${user.max_concurrent_sandboxes}`;
+    $("topbar-quota").textContent = `最多同时运行 ${user.max_concurrent_sandboxes} 个沙箱`;
     $("endpoint-base-url").textContent = getOpenAIBaseURL();
 
     const isAdmin = user.role === "admin";
@@ -341,13 +342,14 @@
     state.channels = [];
     state.keys = [];
     state.sandboxes = [];
+    state.sandboxPolicy = null;
     window.ASGEnvPanel?.reset();
     window.ASGAdminPanel?.reset();
     await enterAuthView();
     showToast("已退出登录");
   }
 
-  // ===== 上游渠道与网关密钥 =====
+  // ===== 托管的原 API 与中转 API Key =====
   async function loadChannelsAndKeys() {
     try {
       const [chData, keyData] = await Promise.all([
@@ -366,7 +368,7 @@
   function renderChannels() {
     const container = $("channels-container");
     if (state.channels.length === 0) {
-      container.innerHTML = `<div class="empty-state">尚未配置上游模型渠道。点击右上角「添加渠道」开始配置。</div>`;
+      container.innerHTML = `<div class="empty-state">还没有托管任何原 API。点击右上角「添加原 API」，填入你原本在用的服务地址和 Key。</div>`;
       return;
     }
     container.innerHTML = state.channels.map((ch) => {
@@ -401,12 +403,12 @@
         const ch = state.channels.find((c) => String(c.id) === btn.dataset.id);
         if (!ch) return;
         openConfirm({
-          title: "删除上游渠道",
-          desc: `确定删除渠道「${ch.name}」？删除后绑定该渠道的网关密钥将无法继续转发请求。`,
+          title: "删除原 API",
+          desc: `确定删除「${ch.name}」？删除后，绑定它的中转 API Key 将无法继续转发请求。`,
           okText: "确认删除",
           onConfirm: async () => {
             await apiRequest("DELETE", `/api/channels/${ch.id}`);
-            showToast("渠道已删除", "success");
+            showToast("原 API 已删除", "success");
             await loadChannelsAndKeys();
           },
         });
@@ -417,14 +419,14 @@
   function openChannelModal(channel) {
     hideError("channel-form-error");
     const isEdit = Boolean(channel);
-    $("modal-channel-title").textContent = isEdit ? "编辑上游渠道" : "添加上游渠道";
-    $("btn-save-channel").textContent = isEdit ? "保存修改" : "保存渠道";
+    $("modal-channel-title").textContent = isEdit ? "编辑原 API" : "添加原 API";
+    $("btn-save-channel").textContent = "保存";
     $("channel-id").value = isEdit ? String(channel.id) : "";
     $("channel-name").value = isEdit ? channel.name : "";
     $("channel-base-url").value = isEdit ? channel.base_url : "";
     $("channel-api-key").value = "";
     $("channel-api-key").required = !isEdit;
-    $("channel-api-key").placeholder = isEdit ? "留空则保留原密钥不变" : "sk-...";
+    $("channel-api-key").placeholder = isEdit ? "留空则保留原 Key 不变" : "sk-...";
     $("channel-key-hint").classList.toggle("hidden", !isEdit);
     $("channel-default-model").value = isEdit ? channel.default_model || "" : "";
     openModal("modal-channel");
@@ -446,10 +448,10 @@
     try {
       if (id) {
         await apiRequest("PUT", `/api/channels/${id}`, payload);
-        showToast("上游渠道已更新", "success");
+        showToast("原 API 已更新", "success");
       } else {
         await apiRequest("POST", "/api/channels", payload);
-        showToast("上游渠道已添加", "success");
+        showToast("原 API 已添加", "success");
       }
       closeAllModals();
       await loadChannelsAndKeys();
@@ -463,7 +465,7 @@
   function renderKeys() {
     const container = $("keys-container");
     if (state.keys.length === 0) {
-      container.innerHTML = `<div class="empty-state">尚未签发网关密钥。先添加一个上游渠道，再点击「签发密钥」生成客户端凭证。</div>`;
+      container.innerHTML = `<div class="empty-state">还没有生成 API Key。先在上面添加一个原 API，再点击「生成 API Key」给聊天软件用。</div>`;
       return;
     }
     container.innerHTML = state.keys.map((k) => {
@@ -473,7 +475,7 @@
           <div class="row-main">
             <div class="row-title-line">
               <span class="row-title">${escapeHTML(k.name)}</span>
-              <span class="badge badge-info">${escapeHTML(k.channel_name || `渠道 #${k.channel_id}`)}</span>
+              <span class="badge badge-info">${escapeHTML(k.channel_name || `原 API #${k.channel_id}`)}</span>
             </div>
             <div class="row-meta">
               <span class="code-chip">${escapeHTML(k.key_prefix)}</span>
@@ -482,7 +484,7 @@
             </div>
           </div>
           <div class="row-actions">
-            <button type="button" class="btn btn-danger-outline btn-sm js-del-key" data-id="${k.id}">吊销</button>
+            <button type="button" class="btn btn-danger-outline btn-sm js-del-key" data-id="${k.id}">删除</button>
           </div>
         </div>`;
     }).join("");
@@ -492,12 +494,12 @@
         const keyItem = state.keys.find((k) => String(k.id) === btn.dataset.id);
         if (!keyItem) return;
         openConfirm({
-          title: "吊销网关密钥",
-          desc: `确定吊销密钥「${keyItem.name}」(${keyItem.key_prefix})？使用此密钥的客户端将立即失去访问权限。`,
-          okText: "确认吊销",
+          title: "删除 API Key",
+          desc: `确定删除 API Key「${keyItem.name}」(${keyItem.key_prefix})？删除后，填了这个 Key 的客户端将立刻无法继续请求。`,
+          okText: "确认删除",
           onConfirm: async () => {
             await apiRequest("DELETE", `/api/keys/${keyItem.id}`);
-            showToast("密钥已吊销", "success");
+            showToast("API Key 已删除", "success");
             await loadChannelsAndKeys();
           },
         });
@@ -507,7 +509,7 @@
 
   function openCreateKeyModal() {
     if (state.channels.length === 0) {
-      showToast("请先至少添加一个上游模型渠道", "error");
+      showToast("请先在上方至少添加一个原 API", "error");
       return;
     }
     hideError("key-form-error");
@@ -541,18 +543,53 @@
     }
   }
 
-  // ===== 沙箱环境 =====
+  // ===== 我的沙箱 =====
   const SANDBOX_STATE_MAP = {
     hot: { label: "运行中", cls: "badge-success" },
-    frozen: { label: "已冻结", cls: "badge-info" },
-    stopped: { label: "已停止", cls: "badge-neutral" },
-    archived: { label: "已归档", cls: "badge-neutral" },
+    frozen: { label: "休眠中", cls: "badge-info" },
+    stopped: { label: "已停机（文件仍在）", cls: "badge-neutral" },
+    archived: { label: "已压缩归档", cls: "badge-neutral" },
   };
+
+  function formatIdleMinutes(mins) {
+    if (mins >= 60 && mins % 60 === 0) return `${mins / 60} 小时`;
+    return `${mins} 分钟`;
+  }
+
+  function formatIdleHours(hours) {
+    if (hours >= 24 && hours % 24 === 0) return `${hours / 24} 天`;
+    return `${hours} 小时`;
+  }
+
+  function buildSandboxSummaryText(hotCount, quota, policy) {
+    const p = policy || {};
+    const maxRetained = Number(p.max_retained || 0);
+    const stopMins = Number(p.stop_idle_minutes || 0);
+    const expireHours = Number(p.expire_idle_hours || 0);
+
+    const head = maxRetained > 0
+      ? `当前运行中 ${hotCount} / 最多同时运行 ${quota} 个（最多保留 ${maxRetained} 个历史沙箱）。`
+      : `当前运行中 ${hotCount} / 最多同时运行 ${quota} 个。`;
+
+    const rules = [];
+    if (stopMins > 0) {
+      rules.push(`闲置 ${formatIdleMinutes(stopMins)}自动停机释放内存`);
+    }
+    if (expireHours > 0 && maxRetained > 0) {
+      rules.push(`超过 ${formatIdleHours(expireHours)}未用或超出保留上限时会自动清理最旧的沙箱`);
+    } else if (expireHours > 0) {
+      rules.push(`超过 ${formatIdleHours(expireHours)}未用时会自动清理`);
+    } else if (maxRetained > 0) {
+      rules.push("超出保留上限时会自动清理最旧的沙箱");
+    }
+    return rules.length > 0 ? `${head}${rules.join("，")}。` : head;
+  }
 
   async function loadSandboxes() {
     try {
       const data = await apiRequest("GET", "/api/sandboxes");
       state.sandboxes = data.sandboxes || [];
+      state.sandboxPolicy = data.policy || null;
       renderSandboxes();
     } catch (err) {
       showToast(err.message, "error");
@@ -562,16 +599,16 @@
   function renderSandboxes() {
     const hotCount = state.sandboxes.filter((s) => s.state === "hot").length;
     const quota = state.user?.max_concurrent_sandboxes ?? "-";
-    $("sandbox-quota-summary").textContent = `当前活跃运行 ${hotCount} / 最大并发配额 ${quota}，空闲容器将自动冻结并回收内存。`;
+    $("sandbox-quota-summary").textContent = buildSandboxSummaryText(hotCount, quota, state.sandboxPolicy);
 
     const container = $("sandboxes-container");
     if (state.sandboxes.length === 0) {
-      container.innerHTML = `<div class="empty-state">暂无沙箱实例。在客户端发起携带代码执行任务的对话后将自动创建。</div>`;
+      container.innerHTML = `<div class="empty-state">还没有沙箱。你在聊天软件里让 AI 跑代码或处理文件时，这里会自动创建。</div>`;
       return;
     }
     container.innerHTML = state.sandboxes.map((sb) => {
       const st = SANDBOX_STATE_MAP[sb.state] || { label: sb.state, cls: "badge-neutral" };
-      const quotaText = sb.disk_quota_mb ? `${sb.disk_quota_mb} MB 磁盘配额` : "默认配额";
+      const quotaText = sb.disk_quota_mb ? `${sb.disk_quota_mb} MB 磁盘空间` : "默认磁盘空间";
       return `
         <div class="row-item">
           <div class="row-main">
@@ -581,13 +618,14 @@
             </div>
             <div class="row-meta">
               <span>${escapeHTML(quotaText)}</span>
-              <span title="${escapeHTML(sb.last_active_at || "")}">最近活跃 ${escapeHTML(formatTime(sb.last_active_at))}</span>
+              <span title="${escapeHTML(sb.last_active_at || "")}">最近使用 ${escapeHTML(formatTime(sb.last_active_at))}</span>
               <span>创建于 ${escapeHTML(formatTime(sb.created_at))}</span>
             </div>
           </div>
           <div class="row-actions">
-            <button type="button" class="btn btn-secondary btn-sm js-sbx-restart" data-id="${escapeHTML(sb.id)}">重启容器（保留文件）</button>
-            <button type="button" class="btn btn-danger-outline btn-sm js-sbx-wipe" data-id="${escapeHTML(sb.id)}">清空工作区重置</button>
+            <button type="button" class="btn btn-secondary btn-sm js-sbx-restart" data-id="${escapeHTML(sb.id)}">重启（保留文件）</button>
+            <button type="button" class="btn btn-secondary btn-sm js-sbx-wipe" data-id="${escapeHTML(sb.id)}">清空文件</button>
+            <button type="button" class="btn btn-danger-outline btn-sm js-sbx-delete" data-id="${escapeHTML(sb.id)}">删除</button>
           </div>
         </div>`;
     }).join("");
@@ -598,7 +636,7 @@
         btn.disabled = true;
         try {
           await apiRequest("POST", `/api/sandboxes/${encodeURIComponent(id)}/reset`, { wipe_workspace: false });
-          showToast(`沙箱 ${id} 已重启，工作区文件已保留`, "success");
+          showToast(`沙箱 ${id} 已重启，里面的文件已保留`, "success");
           await loadSandboxes();
         } catch (err) {
           showToast(err.message, "error");
@@ -611,12 +649,27 @@
       btn.addEventListener("click", () => {
         const id = btn.dataset.id;
         openConfirm({
-          title: "清空工作区并重置沙箱",
-          desc: `确定彻底重置沙箱 ${id}？此操作将停止容器并永久删除 /workspace 目录内的全部文件与产物，无法恢复。`,
+          title: "清空沙箱文件",
+          desc: `确定清空沙箱 ${id} 里的所有文件？/workspace 目录里的文件会被全部清掉，无法恢复。`,
           okText: "确认清空",
           onConfirm: async () => {
             await apiRequest("POST", `/api/sandboxes/${encodeURIComponent(id)}/reset`, { wipe_workspace: true });
-            showToast(`沙箱 ${id} 已彻底重置`, "success");
+            showToast(`沙箱 ${id} 的文件已清空`, "success");
+            await loadSandboxes();
+          },
+        });
+      });
+    });
+    container.querySelectorAll(".js-sbx-delete").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.id;
+        openConfirm({
+          title: "删除沙箱",
+          desc: `确定删除沙箱 ${id}？容器与里面的所有文件都会被永久删掉。`,
+          okText: "确认删除",
+          onConfirm: async () => {
+            await apiRequest("DELETE", `/api/sandboxes/${encodeURIComponent(id)}`);
+            showToast(`沙箱 ${id} 已删除`, "success");
             await loadSandboxes();
           },
         });
@@ -627,7 +680,7 @@
   function updateCurrentUser(user) {
     if (!user || !state.user || user.id !== state.user.id) return;
     state.user = user;
-    $("topbar-quota").textContent = `并发配额 ${user.max_concurrent_sandboxes}`;
+    $("topbar-quota").textContent = `最多同时运行 ${user.max_concurrent_sandboxes} 个沙箱`;
   }
 
   function bindEvents() {
@@ -639,13 +692,13 @@
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.addEventListener("click", () => selectTab(btn.dataset.tab));
     });
-    $("btn-copy-base-url").addEventListener("click", () => copyText(getOpenAIBaseURL(), "已复制 Base URL"));
+    $("btn-copy-base-url").addEventListener("click", () => copyText(getOpenAIBaseURL(), "已复制中转接口地址"));
     $("btn-new-channel").addEventListener("click", () => openChannelModal(null));
     $("form-channel").addEventListener("submit", handleChannelSubmit);
     $("btn-new-key").addEventListener("click", openCreateKeyModal);
     $("form-create-key").addEventListener("submit", handleCreateKeySubmit);
-    $("btn-copy-reveal-url").addEventListener("click", () => copyText($("reveal-base-url").textContent, "已复制客户端 Base URL"));
-    $("btn-copy-reveal-key").addEventListener("click", () => copyText($("reveal-plain-key").textContent, "已复制明文网关密钥"));
+    $("btn-copy-reveal-url").addEventListener("click", () => copyText($("reveal-base-url").textContent, "已复制接口地址"));
+    $("btn-copy-reveal-key").addEventListener("click", () => copyText($("reveal-plain-key").textContent, "已复制 API Key"));
     $("btn-refresh-sandboxes").addEventListener("click", () => loadSandboxes());
 
     $("btn-confirm-ok").addEventListener("click", async () => {

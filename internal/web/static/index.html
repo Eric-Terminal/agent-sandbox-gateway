@@ -29,7 +29,7 @@
         </div>
         <div>
           <h1>Sandbox Gateway</h1>
-          <p class="muted">模型网关与沙箱控制面板</p>
+          <p class="muted">自带云端沙箱的 API 中转面板</p>
         </div>
         <button type="button" class="icon-btn js-theme-toggle" title="切换浅色/深色主题" aria-label="切换主题">
           <span class="theme-icon"></span>
@@ -60,7 +60,7 @@
             <label for="auth-invite-code">注册激活码</label>
             <input id="auth-invite-code" name="invite_code" class="mono" type="text" autocomplete="off" spellcheck="false" placeholder="ASG-XXXX-XXXX-XXXX" />
           </div>
-          <p id="auth-hint" class="field-hint hidden">凭管理员签发的激活码注册后，账号将立即生效。</p>
+          <p id="auth-hint" class="field-hint hidden">凭管理员给的激活码注册后，账号即可直接使用。</p>
           <p id="auth-error" class="form-error hidden" role="alert"></p>
           <button type="submit" id="auth-submit" class="btn btn-primary btn-block">登录</button>
         </form>
@@ -85,8 +85,8 @@
           </div>
 
           <nav class="nav-tabs" aria-label="主功能导航">
-            <button type="button" class="nav-tab active" data-tab="channels">上游与密钥</button>
-            <button type="button" class="nav-tab" data-tab="sandboxes">沙箱环境</button>
+            <button type="button" class="nav-tab active" data-tab="channels">API 转发与 Key</button>
+            <button type="button" class="nav-tab" data-tab="sandboxes">我的沙箱</button>
             <button type="button" id="nav-tab-admin" class="nav-tab hidden" data-tab="admin">用户与激活码</button>
           </nav>
         </div>
@@ -97,7 +97,7 @@
           </button>
           <div class="user-chip">
             <span id="topbar-username" class="user-chip-name">-</span>
-            <span id="topbar-quota" class="user-chip-meta">配额 -</span>
+            <span id="topbar-quota" class="user-chip-meta">最多同时运行 - 个沙箱</span>
           </div>
           <button type="button" id="btn-logout" class="btn btn-ghost btn-sm">退出</button>
         </div>
@@ -106,25 +106,25 @@
 
     <main class="container">
       <!-- 接入端点速览条 -->
-      <section class="endpoint-bar" aria-label="网关接入地址">
+      <section class="endpoint-bar" aria-label="中转接口地址">
         <div class="endpoint-info">
-          <span class="endpoint-label">OpenAI 兼容接口</span>
+          <span class="endpoint-label">中转接口地址 (Base URL)</span>
           <code id="endpoint-base-url" class="endpoint-url mono">-</code>
           <span class="proto-tag mono">/v1/chat/completions</span>
           <span class="proto-tag mono">/v1/responses</span>
         </div>
-        <button type="button" id="btn-copy-base-url" class="btn btn-secondary btn-sm">复制 Base URL</button>
+        <button type="button" id="btn-copy-base-url" class="btn btn-secondary btn-sm">复制接口地址</button>
       </section>
 
-      <!-- 标签页 1：上游渠道与网关密钥 -->
+      <!-- 标签页 1：API 转发与 Key -->
       <section id="panel-channels" class="tab-panel">
         <div class="panel-card">
           <div class="panel-head">
             <div>
-              <h2>上游模型渠道</h2>
-              <p class="panel-sub">填写您自己的模型服务地址与 API Key，密钥经 AES-256-GCM 加密存储且绝不注入沙箱。</p>
+              <h2>1. 托管你的原 API</h2>
+              <p class="panel-sub">填入你原本在用的模型服务地址（如 OpenAI、DeepSeek 或其他中转站）和原 API Key。你的原 Key 加密保存，不会放进代码沙箱里。</p>
             </div>
-            <button type="button" id="btn-new-channel" class="btn btn-primary btn-sm">添加渠道</button>
+            <button type="button" id="btn-new-channel" class="btn btn-primary btn-sm">添加原 API</button>
           </div>
           <div id="channels-container" class="list-body"></div>
         </div>
@@ -132,22 +132,22 @@
         <div class="panel-card">
           <div class="panel-head">
             <div>
-              <h2>网关访问密钥</h2>
-              <p class="panel-sub">为指定上游渠道签发 <code class="mono">ek_</code> 密钥，填入客户端的 API Key 栏即可接入。</p>
+              <h2>2. 生成中转 API Key</h2>
+              <p class="panel-sub">选一个上面配好的原 API，生成一个新的 API Key。把这个新 Key 和顶部的中转接口地址填进聊天软件即可使用。</p>
             </div>
-            <button type="button" id="btn-new-key" class="btn btn-primary btn-sm">签发密钥</button>
+            <button type="button" id="btn-new-key" class="btn btn-primary btn-sm">生成 API Key</button>
           </div>
           <div id="keys-container" class="list-body"></div>
         </div>
       </section>
 
-      <!-- 标签页 2：沙箱环境 -->
+      <!-- 标签页 2：我的沙箱 -->
       <section id="panel-sandboxes" class="tab-panel hidden">
         <div class="panel-card">
           <div class="panel-head">
             <div>
-              <h2>沙箱实例</h2>
-              <p id="sandbox-quota-summary" class="panel-sub">查看名下容器运行状态、冻结/停止冷却阶段与磁盘工作区。</p>
+              <h2>我的沙箱</h2>
+              <p id="sandbox-quota-summary" class="panel-sub">查看沙箱运行状态与自动清理规则。</p>
             </div>
             <button type="button" id="btn-refresh-sandboxes" class="btn btn-secondary btn-sm">刷新</button>
           </div>
@@ -158,23 +158,23 @@
           <div class="panel-head">
             <div>
               <div class="panel-title-row">
-                <h2>沙箱预设环境变量</h2>
+                <h2>沙箱环境变量</h2>
                 <span id="sandbox-env-count" class="badge badge-neutral mono">0 / 64</span>
               </div>
-              <p class="panel-sub">预设变量经 AES-256-GCM 加密保存，会在每次沙箱命令执行时自动注入进程环境，仅向模型提示变量名而不暴露明文值。</p>
+              <p class="panel-sub">给 AI 跑代码或脚本时准备的环境变量（比如 GITHUB_TOKEN）。变量加密保存，AI 只知道有哪些变量名可用，看不到里面的明文内容。</p>
             </div>
             <button type="button" id="btn-new-env" class="btn btn-primary btn-sm">添加变量</button>
           </div>
           <div id="sandbox-envs-container" class="list-body"></div>
           <details class="env-ref-details">
             <summary class="env-ref-summary">
-              <span>请求参数动态注入参考</span>
-              <span class="env-ref-hint">同名变量时请求级参数优先于面板预设</span>
+              <span>怎么在单次 API 请求里临时传环境变量？</span>
+              <span class="env-ref-hint">同名变量以单次请求传入的为准</span>
             </summary>
             <div class="env-ref-body">
               <div class="env-ref-grid">
                 <div class="env-ref-block">
-                  <div class="env-ref-label">方式一：API 请求 JSON 顶层字段 <code class="mono">sandbox_env</code></div>
+                  <div class="env-ref-label">方式一：在请求体 JSON 顶层加 <code class="mono">sandbox_env</code> 字段</div>
                   <pre class="code-block mono"><code>{
   "model": "gpt-4.1",
   "messages": [...],
@@ -184,9 +184,9 @@
 }</code></pre>
                 </div>
                 <div class="env-ref-block">
-                  <div class="env-ref-label">方式二：客户端自定义请求头 <code class="mono">X-Sandbox-Env</code></div>
+                  <div class="env-ref-label">方式二：在客户端加自定义请求头 <code class="mono">X-Sandbox-Env</code></div>
                   <pre class="code-block mono"><code>X-Sandbox-Env: {"MY_KEY": "value"}</code></pre>
-                  <p class="env-ref-note">仅对当前请求生效，不落盘；若与控制台预设同名，则本次执行以请求级参数为准。</p>
+                  <p class="env-ref-note">仅对这次请求生效，不会保存下来；如果和上面面板里配的变量同名，这次运行会用你临时传的值。</p>
                 </div>
               </div>
             </div>
@@ -200,7 +200,7 @@
           <div class="panel-head">
             <div>
               <h2>注册激活码</h2>
-              <p id="admin-invites-summary" class="panel-sub">签发注册激活码并预设并发沙箱配额，凭有效激活码注册后将直接激活。</p>
+              <p id="admin-invites-summary" class="panel-sub">生成注册激活码并设置最多同时运行的沙箱数，朋友凭码注册后可直接开始使用。</p>
             </div>
             <div class="panel-head-actions">
               <button type="button" id="btn-refresh-invites" class="btn btn-secondary btn-sm">刷新</button>
@@ -214,7 +214,7 @@
           <div class="panel-head">
             <div>
               <h2>已注册用户</h2>
-              <p id="admin-summary" class="panel-sub">查看账号来源激活码、调整并发沙箱配额或切换启用状态。</p>
+              <p id="admin-summary" class="panel-sub">查看账号使用的激活码、调整最多同时运行的沙箱数，或启用/禁用账号。</p>
             </div>
             <button type="button" id="btn-refresh-users" class="btn btn-secondary btn-sm">刷新</button>
           </div>
@@ -224,96 +224,96 @@
     </main>
   </div>
 
-  <!-- 模态框：添加 / 编辑上游渠道 -->
+  <!-- 模态框：添加 / 编辑原 API -->
   <div id="modal-channel" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-channel-title">
     <div class="modal-card">
       <div class="modal-head">
-        <h3 id="modal-channel-title">添加上游渠道</h3>
+        <h3 id="modal-channel-title">添加原 API</h3>
         <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
       </div>
       <form id="form-channel" class="form-stack">
         <input type="hidden" id="channel-id" />
         <div class="field">
-          <label for="channel-name">渠道名称</label>
-          <input id="channel-name" type="text" maxlength="64" placeholder="例如：OpenAI 官方 / DeepSeek" required />
+          <label for="channel-name">名称（方便你自己区分）</label>
+          <input id="channel-name" type="text" maxlength="64" placeholder="例如：OpenAI 官方 / DeepSeek / 某中转站" required />
         </div>
         <div class="field">
-          <label for="channel-base-url">上游 Base URL</label>
+          <label for="channel-base-url">原服务商 Base URL</label>
           <input id="channel-base-url" class="mono" type="url" placeholder="https://api.openai.com/v1" required />
-          <span class="field-hint">仅允许公网 HTTPS 地址，服务端自动校验防内网穿透。</span>
+          <span class="field-hint">仅支持公网 HTTPS 地址，服务端会自动校验防内网地址。</span>
         </div>
         <div class="field">
-          <label for="channel-api-key">上游 API Key</label>
+          <label for="channel-api-key">原 API Key</label>
           <input id="channel-api-key" class="mono" type="password" autocomplete="off" placeholder="sk-..." />
-          <span id="channel-key-hint" class="field-hint hidden">编辑时留空将保持原加密密钥不变。</span>
+          <span id="channel-key-hint" class="field-hint hidden">编辑时留空将保留原本保存的 Key 不变。</span>
         </div>
         <div class="field">
-          <label for="channel-default-model">默认模型（可选）</label>
+          <label for="channel-default-model">默认模型（选填）</label>
           <input id="channel-default-model" class="mono" type="text" maxlength="128" placeholder="例如：gpt-4.1 / deepseek-chat" />
         </div>
         <p id="channel-form-error" class="form-error hidden" role="alert"></p>
         <div class="modal-actions">
           <button type="button" class="btn btn-ghost js-close-modal">取消</button>
-          <button type="submit" id="btn-save-channel" class="btn btn-primary">保存渠道</button>
+          <button type="submit" id="btn-save-channel" class="btn btn-primary">保存</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- 模态框：签发网关密钥 -->
+  <!-- 模态框：生成 API Key -->
   <div id="modal-create-key" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-key-title">
     <div class="modal-card">
       <div class="modal-head">
-        <h3 id="modal-key-title">签发网关密钥</h3>
+        <h3 id="modal-key-title">生成 API Key</h3>
         <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
       </div>
       <form id="form-create-key" class="form-stack">
         <div class="field">
-          <label for="key-name">密钥名称</label>
+          <label for="key-name">备注名称（例如：Cherry Studio / 手机端）</label>
           <input id="key-name" type="text" maxlength="64" placeholder="例如：Cherry Studio / 手机端" required />
         </div>
         <div class="field">
-          <label for="key-channel-id">绑定上游渠道</label>
+          <label for="key-channel-id">走哪个原 API</label>
           <select id="key-channel-id" required></select>
         </div>
         <p id="key-form-error" class="form-error hidden" role="alert"></p>
         <div class="modal-actions">
           <button type="button" class="btn btn-ghost js-close-modal">取消</button>
-          <button type="submit" id="btn-submit-key" class="btn btn-primary">签发密钥</button>
+          <button type="submit" id="btn-submit-key" class="btn btn-primary">生成 API Key</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- 模态框：一次性展示明文网关密钥与客户端填入对照 -->
+  <!-- 模态框：一次性展示新生成的 API Key 与客户端配置 -->
   <div id="modal-key-reveal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-reveal-title">
     <div class="modal-card modal-card-wide">
       <div class="modal-head">
-        <h3 id="modal-reveal-title">密钥已签发</h3>
+        <h3 id="modal-reveal-title">API Key 已生成</h3>
         <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
       </div>
       <div class="reveal-warning">
-        此明文密钥仅展示一次，关闭窗口后服务端仅保留哈希摘要，无法再次找回。
+        完整 API Key 只显示这一次，关掉后无法再查看，请先复制保存。
       </div>
       <div class="client-config-box">
         <div class="config-row">
-          <div class="config-label">客户端 Base URL</div>
+          <div class="config-label">填入客户端的 Base URL</div>
           <div class="config-value-row">
             <code id="reveal-base-url" class="mono">-</code>
             <button type="button" id="btn-copy-reveal-url" class="btn btn-secondary btn-sm">复制</button>
           </div>
         </div>
         <div class="config-row">
-          <div class="config-label">客户端 API Key（绑定渠道：<span id="reveal-channel-name">-</span>）</div>
+          <div class="config-label">填入客户端的 API Key（转发至：<span id="reveal-channel-name">-</span>）</div>
           <div class="config-value-row">
             <code id="reveal-plain-key" class="mono key-highlight">-</code>
-            <button type="button" id="btn-copy-reveal-key" class="btn btn-primary btn-sm">复制密钥</button>
+            <button type="button" id="btn-copy-reveal-key" class="btn btn-primary btn-sm">复制</button>
           </div>
         </div>
       </div>
-      <p class="field-hint">将上述两项填入 Cherry Studio、ETOS、NextChat 或其他 OpenAI 兼容客户端即可直接使用。</p>
+      <p class="field-hint">把上面两项填进 Cherry Studio、ETOS、NextChat 或其他支持 OpenAI 格式的聊天软件即可使用。</p>
       <div class="modal-actions">
-        <button type="button" class="btn btn-primary js-close-modal">我已妥善保存</button>
+        <button type="button" class="btn btn-primary js-close-modal">我已复制保存</button>
       </div>
     </div>
   </div>
@@ -334,12 +334,12 @@
         <div class="field">
           <label for="env-value">变量值</label>
           <div class="input-with-action">
-            <input id="env-value" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="输入敏感凭证或配置值" />
+            <input id="env-value" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="输入令牌或配置值" />
             <button type="button" id="btn-toggle-env-value" class="btn btn-secondary btn-sm input-action-btn" aria-pressed="false">显示</button>
           </div>
         </div>
         <div class="field">
-          <label for="env-description">备注说明（可选）</label>
+          <label for="env-description">备注说明（选填）</label>
           <input id="env-description" type="text" maxlength="256" placeholder="例如：GitHub 只读令牌" />
         </div>
         <p id="env-form-error" class="form-error hidden" role="alert"></p>
@@ -351,16 +351,16 @@
     </div>
   </div>
 
-  <!-- 模态框：生成注册激活码 -->
+  <!-- 模态框：生成激活码 -->
   <div id="modal-create-invite" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-invite-title">
     <div class="modal-card">
       <div class="modal-head">
-        <h3 id="modal-invite-title">生成注册激活码</h3>
+        <h3 id="modal-invite-title">生成激活码</h3>
         <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
       </div>
       <form id="form-create-invite" class="form-stack">
         <div class="field">
-          <label for="invite-note">备注（可选）</label>
+          <label for="invite-note">备注（选填）</label>
           <input id="invite-note" type="text" maxlength="128" placeholder="例如：发给朋友" />
         </div>
         <div class="form-grid-2">
@@ -369,7 +369,7 @@
             <input id="invite-max-uses" class="mono" type="number" min="1" max="1000" value="1" required />
           </div>
           <div class="field">
-            <label for="invite-quota">分配沙箱并发配额</label>
+            <label for="invite-quota">最多同时运行沙箱数</label>
             <input id="invite-quota" class="mono" type="number" min="1" max="32" value="3" required />
           </div>
         </div>
