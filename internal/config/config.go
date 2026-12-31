@@ -32,6 +32,7 @@ type NetworkConfig struct {
 	EgressRatePerSec   float64  `json:"egress_rate_per_sec"`
 	EgressBurst        int      `json:"egress_burst"`
 	EgressBandwidthBPS int64    `json:"egress_bandwidth_bps"`
+	ExtraBlockedCIDRs  []string `json:"extra_blocked_cidrs"`
 	DirectDomains      []string `json:"direct_domains"`
 }
 
@@ -65,18 +66,18 @@ type HarnessConfig struct {
 	SSEHeartbeatSeconds int `json:"sse_heartbeat_seconds"`
 }
 
-// Default 返回适配移动云 8H32G + 家庭 101 SSH 隧道跳板的生产级默认配置。
+// Default 返回通用开箱即用的安全默认配置（默认不启用外部代理隧道，PublicBaseURL 按请求头动态推导）。
 func Default() Config {
 	return Config{
 		ListenAddr:    "127.0.0.1:8090",
-		PublicBaseURL: "http://127.0.0.1:8090",
+		PublicBaseURL: "",
 		DataDir:       "./data",
 		Network: NetworkConfig{
-			TunnelProxyURL:     "http://127.0.0.1:17890",
+			TunnelProxyURL:     "",
 			EgressListenAddr:   "172.28.0.1:3128",
 			EgressRatePerSec:   25,
 			EgressBurst:        50,
-			EgressBandwidthBPS: 4 * 1024 * 1024, // 单沙箱限速 4MB/s，保护机房与家宽上行
+			EgressBandwidthBPS: 4 * 1024 * 1024, // 单沙箱限速 4MB/s，防止出站带宽耗尽
 			DirectDomains: []string{
 				"cn",
 				"tsinghua.edu.cn",
@@ -158,8 +159,18 @@ func Load(path string) (Config, error) {
 	if v, ok := os.LookupEnv("ASG_TUNNEL_PROXY_URL"); ok {
 		cfg.Network.TunnelProxyURL = strings.TrimSpace(v)
 	}
-	if v := strings.TrimSpace(os.Getenv("ASG_EGRESS_LISTEN_ADDR")); v != "" {
-		cfg.Network.EgressListenAddr = v
+	if v, ok := os.LookupEnv("ASG_EGRESS_LISTEN_ADDR"); ok {
+		cfg.Network.EgressListenAddr = strings.TrimSpace(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("ASG_EXTRA_BLOCKED_CIDRS")); v != "" {
+		parts := strings.Split(v, ",")
+		cidrs := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if clean := strings.TrimSpace(p); clean != "" {
+				cidrs = append(cidrs, clean)
+			}
+		}
+		cfg.Network.ExtraBlockedCIDRs = cidrs
 	}
 	if v := strings.TrimSpace(os.Getenv("ASG_SANDBOX_RUNTIME")); v != "" {
 		cfg.Sandbox.Runtime = v

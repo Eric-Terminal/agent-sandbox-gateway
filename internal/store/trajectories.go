@@ -1,0 +1,342 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
+)
+
+func (s *SQLiteStore) UpsertSandbox(ctx context.Context, info *model.SandboxInfo) error {
+	now := time.Now().UTC()
+	createdAt := info.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	lastActiveAt := info.LastActiveAt
+	if lastActiveAt.IsZero() {
+		lastActiveAt = now
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO sandboxes (
+			id, user_id, container_id, container_name, container_ip, state,
+			workspace_dir, loop_image_path, archive_path, disk_quota_mb,
+			last_active_at, created_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			user_id = excluded.user_id,
+			container_id = excluded.container_id,
+			container_name = excluded.container_name,
+			container_ip = excluded.container_ip,
+			state = excluded.state,
+			workspace_dir = excluded.workspace_dir,
+			loop_image_path = excluded.loop_image_path,
+			archive_path = excluded.archive_path,
+			disk_quota_mb = excluded.disk_quota_mb,
+			last_active_at = excluded.last_active_at
+	`,
+		info.ID, info.UserID, info.ContainerID, info.ContainerName, info.ContainerIP, string(info.State),
+		info.WorkspaceDir, info.LoopImagePath, info.ArchivePath, info.DiskQuotaMB,
+		timeToUnixNano(lastActiveAt), timeToUnixNano(createdAt),
+	)
+	if err != nil {
+		return fmt.Errorf("保存沙箱记录失败: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) GetSandbox(ctx context.Context, sandboxID string) (*model.SandboxInfo, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT
+			id, user_id, container_id, container_name, container_ip, state,
+			workspace_dir, loop_image_path, archive_path, disk_quota_mb,
+			last_active_at, created_at
+		FROM sandboxes
+		WHERE id = ?
+	`, sandboxID)
+	info, err := scanSandbox(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("查询沙箱记录失败: %w", err)
+	}
+	return info, nil
+}
+
+func (s *SQLiteStore) ListSandboxesByUser(ctx context.Context, userID int64) ([]model.SandboxInfo, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			id, user_id, container_id, container_name, container_ip, state,
+			workspace_dir, loop_image_path, archive_path, disk_quota_mb,
+			last_active_at, created_at
+		FROM sandboxes
+		WHERE user_id = ?
+		ORDER BY last_active_at DESC
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("查询用户沙箱列表失败: %w", err)
+	}
+	defer rows.Close()
+	return collectSandboxes(rows)
+}
+
+func (s *SQLiteStore) ListAllSandboxes(ctx context.Context) ([]model.SandboxInfo, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			id, user_id, container_id, container_name, container_ip, state,
+			workspace_dir, loop_image_path, archive_path, disk_quota_mb,
+			last_active_at, created_at
+		FROM sandboxes
+		ORDER BY last_active_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("查询全部沙箱列表失败: %w", err)
+	}
+	defer rows.Close()
+	return collectSandboxes(rows)
+}
+
+func (s *SQLiteStore) DeleteSandboxRecord(ctx context.Context, sandboxID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sandboxes WHERE id = ?`, sandboxID)
+	if err != nil {
+		return fmt.Errorf("删除沙箱记录失败: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("读取沙箱删除行数失败: %w", err)
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) SaveTurnTrajectory(ctx context.Context, traj *model.TurnTrajectory) error {
+	msgs := traj.ExpandedMessages
+	if msgs == nil {
+		msgs = []model.ChatMessage{}
+	}
+	payload, err := json.Marshal(msgs)
+	if err != nil {
+		return fmt.Errorf("序列化轨迹消息失败: %w", err)
+	}
+
+	createdAt := traj.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO turn_trajectories (anchor_hash, user_id, channel_id, sandbox_id, expanded_messages_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id, anchor_hash) DO UPDATE SET
+			channel_id = excluded.channel_id,
+			sandbox_id = excluded.sandbox_id,
+			expanded_messages_json = excluded.expanded_messages_json,
+			created_at = excluded.created_at
+	`, traj.AnchorHash, traj.UserID, traj.ChannelID, traj.SandboxID, string(payload), timeToUnixNano(createdAt))
+	if err != nil {
+		return fmt.Errorf("保存多轮轨迹锚点失败: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) GetTurnTrajectoriesByHashes(
+	ctx context.Context,
+	userID int64,
+	hashes []string,
+) (map[string]model.TurnTrajectory, error) {
+	result := make(map[string]model.TurnTrajectory)
+	if len(hashes) == 0 {
+		return result, nil
+	}
+
+	// 去重并过滤空哈希，避免无意义的重复 IN 占位符。
+	unique := make([]string, 0, len(hashes))
+	seen := make(map[string]struct{}, len(hashes))
+	for _, h := range hashes {
+		if h == "" {
+			continue
+		}
+		if _, ok := seen[h]; ok {
+			continue
+		}
+		seen[h] = struct{}{}
+		unique = append(unique, h)
+	}
+	if len(unique) == 0 {
+		return result, nil
+	}
+
+	// 按 500 条分批查询，防止超长多轮对话触及 SQLite 绑定参数上限。
+	const batchSize = 500
+	for start := 0; start < len(unique); start += batchSize {
+		end := start + batchSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		batch := unique[start:end]
+
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(batch)), ",")
+		args := make([]any, 0, len(batch)+1)
+		args = append(args, userID)
+		for _, h := range batch {
+			args = append(args, h)
+		}
+
+		query := fmt.Sprintf(`
+			SELECT anchor_hash, user_id, channel_id, sandbox_id, expanded_messages_json, created_at
+			FROM turn_trajectories
+			WHERE user_id = ? AND anchor_hash IN (%s)
+		`, placeholders)
+
+		rows, err := s.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("批量查询多轮轨迹锚点失败: %w", err)
+		}
+
+		for rows.Next() {
+			var (
+				traj       model.TurnTrajectory
+				rawMsgs    string
+				createdNS  int64
+			)
+			if err := rows.Scan(
+				&traj.AnchorHash, &traj.UserID, &traj.ChannelID, &traj.SandboxID, &rawMsgs, &createdNS,
+			); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("读取多轮轨迹记录失败: %w", err)
+			}
+			if err := json.Unmarshal([]byte(rawMsgs), &traj.ExpandedMessages); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("反序列化轨迹消息失败: %w", err)
+			}
+			traj.CreatedAt = unixNanoToTime(createdNS)
+			result[traj.AnchorHash] = traj
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("遍历多轮轨迹结果失败: %w", err)
+		}
+		_ = rows.Close()
+	}
+
+	return result, nil
+}
+
+func (s *SQLiteStore) SaveResponseRecord(ctx context.Context, rec *model.ResponseRecord) error {
+	history := rec.HistoryMessages
+	if history == nil {
+		history = []model.ChatMessage{}
+	}
+	historyJSON, err := json.Marshal(history)
+	if err != nil {
+		return fmt.Errorf("序列化 Responses 历史消息失败: %w", err)
+	}
+
+	createdAt := rec.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+
+	respBytes := rec.ResponseJSON
+	if respBytes == nil {
+		respBytes = []byte("{}")
+	}
+
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO response_records (
+			response_id, previous_response_id, user_id, channel_id, sandbox_id,
+			model, history_messages_json, response_json, created_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(response_id) DO UPDATE SET
+			previous_response_id = excluded.previous_response_id,
+			user_id = excluded.user_id,
+			channel_id = excluded.channel_id,
+			sandbox_id = excluded.sandbox_id,
+			model = excluded.model,
+			history_messages_json = excluded.history_messages_json,
+			response_json = excluded.response_json,
+			created_at = excluded.created_at
+	`,
+		rec.ResponseID, rec.PreviousResponseID, rec.UserID, rec.ChannelID, rec.SandboxID,
+		rec.Model, string(historyJSON), respBytes, timeToUnixNano(createdAt),
+	)
+	if err != nil {
+		return fmt.Errorf("保存 Responses 状态记录失败: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) GetResponseRecord(ctx context.Context, userID int64, responseID string) (*model.ResponseRecord, error) {
+	var (
+		rec         model.ResponseRecord
+		historyJSON string
+		createdNS   int64
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT
+			response_id, previous_response_id, user_id, channel_id, sandbox_id,
+			model, history_messages_json, response_json, created_at
+		FROM response_records
+		WHERE response_id = ? AND user_id = ?
+	`, responseID, userID).Scan(
+		&rec.ResponseID, &rec.PreviousResponseID, &rec.UserID, &rec.ChannelID, &rec.SandboxID,
+		&rec.Model, &historyJSON, &rec.ResponseJSON, &createdNS,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("查询 Responses 状态记录失败: %w", err)
+	}
+	if err := json.Unmarshal([]byte(historyJSON), &rec.HistoryMessages); err != nil {
+		return nil, fmt.Errorf("反序列化 Responses 历史消息失败: %w", err)
+	}
+	rec.CreatedAt = unixNanoToTime(createdNS)
+	return &rec, nil
+}
+
+func scanSandbox(scanner rowScanner) (*model.SandboxInfo, error) {
+	var (
+		info         model.SandboxInfo
+		state        string
+		lastActiveNS int64
+		createdNS    int64
+	)
+	if err := scanner.Scan(
+		&info.ID, &info.UserID, &info.ContainerID, &info.ContainerName, &info.ContainerIP, &state,
+		&info.WorkspaceDir, &info.LoopImagePath, &info.ArchivePath, &info.DiskQuotaMB,
+		&lastActiveNS, &createdNS,
+	); err != nil {
+		return nil, err
+	}
+	info.State = model.SandboxState(state)
+	info.LastActiveAt = unixNanoToTime(lastActiveNS)
+	info.CreatedAt = unixNanoToTime(createdNS)
+	return &info, nil
+}
+
+func collectSandboxes(rows *sql.Rows) ([]model.SandboxInfo, error) {
+	list := make([]model.SandboxInfo, 0)
+	for rows.Next() {
+		info, err := scanSandbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("读取沙箱记录失败: %w", err)
+		}
+		list = append(list, *info)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历沙箱列表失败: %w", err)
+	}
+	return list, nil
+}
