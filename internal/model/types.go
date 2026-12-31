@@ -1,0 +1,146 @@
+// Package model 定义跨模块共享的核心领域实体与 OpenAI 协议数据结构。
+package model
+
+import (
+	"encoding/json"
+	"time"
+)
+
+type UserRole string
+
+const (
+	RoleAdmin UserRole = "admin"
+	RoleUser  UserRole = "user"
+)
+
+type UserStatus string
+
+const (
+	StatusPending  UserStatus = "pending"
+	StatusActive   UserStatus = "active"
+	StatusDisabled UserStatus = "disabled"
+)
+
+// User 表示注册账号及其管理员审批状态与并发沙箱配额。
+type User struct {
+	ID                     int64      `json:"id"`
+	Username               string     `json:"username"`
+	PasswordHash           string     `json:"-"`
+	Role                   UserRole   `json:"role"`
+	Status                 UserStatus `json:"status"`
+	MaxConcurrentSandboxes int        `json:"max_concurrent_sandboxes"`
+	CreatedAt              time.Time  `json:"created_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
+}
+
+// UpstreamChannel 表示用户自行配置的第三方或官方大模型上游渠道（API Key 经 AES-256-GCM 加密存储）。
+type UpstreamChannel struct {
+	ID              int64     `json:"id"`
+	UserID          int64     `json:"user_id"`
+	Name            string    `json:"name"`
+	BaseURL         string    `json:"base_url"`
+	EncryptedAPIKey string    `json:"-"`
+	MaskedAPIKey    string    `json:"masked_api_key"`
+	DefaultModel    string    `json:"default_model"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// GatewayKey 表示网关签发给客户端填写的 ek_ 凭证（仅存 SHA-256 哈希，不存明文）。
+type GatewayKey struct {
+	ID          int64      `json:"id"`
+	UserID      int64      `json:"user_id"`
+	ChannelID   int64      `json:"channel_id"`
+	ChannelName string     `json:"channel_name,omitempty"`
+	Name        string     `json:"name"`
+	KeyPrefix   string     `json:"key_prefix"`
+	KeyHash     string     `json:"-"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+// ResolvedAuth 表示请求通过网关 Bearer Key 鉴权并完成用户激活态校验后的上下文。
+type ResolvedAuth struct {
+	User                User
+	Channel             UpstreamChannel
+	GatewayKeyID        int64
+	PlainUpstreamAPIKey string
+}
+
+type SandboxState string
+
+const (
+	SandboxHot      SandboxState = "hot"
+	SandboxFrozen   SandboxState = "frozen"
+	SandboxStopped  SandboxState = "stopped"
+	SandboxArchived SandboxState = "archived"
+)
+
+// SandboxInfo 记录单会话隔离沙箱的生命周期与工作区存储状态。
+type SandboxInfo struct {
+	ID            string       `json:"id"`
+	UserID        int64        `json:"user_id"`
+	ContainerID   string       `json:"container_id,omitempty"`
+	ContainerName string       `json:"container_name"`
+	ContainerIP   string       `json:"container_ip,omitempty"`
+	State         SandboxState `json:"state"`
+	WorkspaceDir  string       `json:"workspace_dir"`
+	LoopImagePath string       `json:"loop_image_path,omitempty"`
+	ArchivePath   string       `json:"archive_path,omitempty"`
+	DiskQuotaMB   int64        `json:"disk_quota_mb"`
+	LastActiveAt  time.Time    `json:"last_active_at"`
+	CreatedAt     time.Time    `json:"created_at"`
+}
+
+// ToolFunctionCall 表示模型发起的单个工具函数调用名称与 JSON 参数。
+type ToolFunctionCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// ToolCall 表示 OpenAI 兼容的 tool_calls 元素。
+type ToolCall struct {
+	Index    *int             `json:"index,omitempty"`
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function ToolFunctionCall `json:"function"`
+}
+
+// ChatMessage 兼容 OpenAI /v1/chat/completions 消息格式（Content 保留 json.RawMessage 以无损兼容字符串与多模态数组）。
+type ChatMessage struct {
+	Role             string          `json:"role"`
+	Content          json.RawMessage `json:"content,omitempty"`
+	ReasoningContent string          `json:"reasoning_content,omitempty"`
+	Name             string          `json:"name,omitempty"`
+	ToolCalls        []ToolCall      `json:"tool_calls,omitempty"`
+	ToolCallID       string          `json:"tool_call_id,omitempty"`
+}
+
+// ToolDefinition 表示注入或客户端自带的 OpenAI 函数工具定义。
+type ToolDefinition struct {
+	Type     string          `json:"type"`
+	Function json.RawMessage `json:"function"`
+}
+
+// TurnTrajectory 保存单轮对话结束时的消息前缀锚点哈希、绑定沙箱及服务端隐藏执行的完整工具调用链。
+type TurnTrajectory struct {
+	AnchorHash       string        `json:"anchor_hash"`
+	UserID           int64         `json:"user_id"`
+	ChannelID        int64         `json:"channel_id"`
+	SandboxID        string        `json:"sandbox_id"`
+	ExpandedMessages []ChatMessage `json:"expanded_messages"`
+	CreatedAt        time.Time     `json:"created_at"`
+}
+
+// ResponseRecord 保存 /v1/responses 协议的有状态响应链，支持 previous_response_id 跨轮续接。
+type ResponseRecord struct {
+	ResponseID         string        `json:"response_id"`
+	PreviousResponseID string        `json:"previous_response_id,omitempty"`
+	UserID             int64         `json:"user_id"`
+	ChannelID          int64         `json:"channel_id"`
+	SandboxID          string        `json:"sandbox_id"`
+	Model              string        `json:"model"`
+	HistoryMessages    []ChatMessage `json:"history_messages"`
+	ResponseJSON       []byte        `json:"response_json"`
+	CreatedAt          time.Time     `json:"created_at"`
+}

@@ -1,0 +1,13 @@
+# 编译产物与运行时数据
+/agent-sandbox-gateway
+/bin/
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.img
+*.zst
+*.key
+.env
+config.json
+.DS_Store
