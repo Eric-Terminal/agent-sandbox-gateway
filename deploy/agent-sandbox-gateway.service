@@ -1,0 +1,24 @@
+[Unit]
+Description=Agent Sandbox Gateway 服务
+Documentation=https://github.com/Eric-Terminal/agent-sandbox-gateway
+After=network-online.target docker.service
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/agent-sandbox-gateway
+# 可通过 EnvironmentFile 覆盖配置路径、监听地址与公共访问地址等参数
+EnvironmentFile=-/etc/agent-sandbox-gateway/gateway.env
+ExecStart=/usr/local/bin/agent-sandbox-gateway -config /etc/agent-sandbox-gateway/config.json
+Restart=always
+RestartSec=3s
+LimitNOFILE=65535
+KillMode=process
+
+# 基础进程安全边界（如需使用 root mount -o loop 稀疏盘与 cgroups v2 写入，保留默认 root 运行）
+NoNewPrivileges=false
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

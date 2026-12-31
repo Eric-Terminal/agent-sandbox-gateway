@@ -1,0 +1,51 @@
+# mihomo (Clash Meta) 沙箱隔离出口增量配置示例
+# 用途：将本配置片段合并到代理中继机的 mihomo config.yaml 中：
+#   1. 新建专用策略组 "沙箱出口"，按正则排除特定受限地区或高风险节点；
+#   2. 新建仅绑定本机回环地址的混合监听器 "sandbox-in" (127.0.0.1:7895)，
+#      并硬绑定 proxy: 沙箱出口，使经 SSH 反向隧道进入的所有沙箱与海外上游流量物理隔离于主节点路由。
+#
+# 注意：以下节点名仅为通用示例，请根据你自己的 proxies / proxy-providers 名称调整。
+
+proxies:
+  - name: "JP-Node-01"
+    type: ss
+    server: jp.example.com
+    port: 443
+    cipher: aes-256-gcm
+    password: "REPLACE_WITH_YOUR_PASSWORD"
+  - name: "US-Node-01"
+    type: ss
+    server: us.example.com
+    port: 443
+    cipher: aes-256-gcm
+    password: "REPLACE_WITH_YOUR_PASSWORD"
+  - name: "SG-Node-01"
+    type: ss
+    server: sg.example.com
+    port: 443
+    cipher: aes-256-gcm
+    password: "REPLACE_WITH_YOUR_PASSWORD"
+
+proxy-groups:
+  # 方式 A：显式列出允许沙箱使用的节点
+  # 方式 B：如果使用 proxy-providers / include-all，可通过 exclude-filter 自动剔除香港、俄罗斯等受限地区节点
+  - name: "沙箱出口"
+    type: url-test
+    url: "https://www.gstatic.com/generate_204"
+    interval: 300
+    tolerance: 80
+    # 若使用 include-all: true，可取消下方注释按正则过滤节点
+    # include-all: true
+    # exclude-filter: "(?i)(HK|Hong\\s*Kong|香港|RU|Russia|俄罗斯|CN|Direct|直连)"
+    proxies:
+      - "JP-Node-01"
+      - "SG-Node-01"
+      - "US-Node-01"
+
+listeners:
+  # 仅监听回环地址 127.0.0.1:7895，供本机 ssh -R 反向隧道转发至云端网关 127.0.0.1:17890
+  - name: "sandbox-in"
+    type: mixed
+    port: 7895
+    listen: 127.0.0.1
+    proxy: "沙箱出口"
