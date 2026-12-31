@@ -1,0 +1,59 @@
+{
+  "listen_addr": "127.0.0.1:8090",
+  "public_base_url": "",
+  "data_dir": "./data",
+  "master_key": "",
+  "admin_username": "",
+  "network": {
+    "tunnel_proxy_url": "",
+    "egress_listen_addr": "172.28.0.1:3128",
+    "egress_rate_per_sec": 25,
+    "egress_burst": 50,
+    "egress_bandwidth_bps": 4194304,
+    "extra_blocked_cidrs": [],
+    "direct_domains": [
+      "cn",
+      "tsinghua.edu.cn",
+      "ustc.edu.cn",
+      "aliyun.com",
+      "aliyuncs.com",
+      "tencent.com",
+      "tencentyun.com",
+      "myqcloud.com",
+      "npmmirror.com",
+      "goproxy.cn",
+      "rsproxy.cn",
+      "deepseek.com",
+      "siliconflow.cn",
+      "bigmodel.cn",
+      "moonshot.cn",
+      "volces.com"
+    ]
+  },
+  "sandbox": {
+    "docker_socket": "/var/run/docker.sock",
+    "runtime": "runsc",
+    "image": "agent-sandbox-base:latest",
+    "network_name": "sandbox_net",
+    "network_subnet": "172.28.0.0/16",
+    "sandbox_proxy_url": "http://172.28.0.1:3128",
+    "cpu_cores": 1.0,
+    "memory_mb": 1024,
+    "pids_limit": 256,
+    "disk_quota_mb": 2048,
+    "tmpfs_size_mb": 256,
+    "default_max_concurrent": 3,
+    "freeze_idle_minutes": 5,
+    "stop_idle_minutes": 30,
+    "archive_idle_hours": 168,
+    "use_loop_disk": true
+  },
+  "harness": {
+    "max_tool_steps": 25,
+    "max_tool_output_bytes": 32768,
+    "default_cmd_timeout_ms": 30000,
+    "max_cmd_timeout_ms": 300000,
+    "artifact_ttl_seconds": 3600,
+    "sse_heartbeat_seconds": 5
+  }
+}

@@ -1,0 +1,147 @@
+# Agent Sandbox Gateway
+
+一个纯 Go 静态编译、零外部重型依赖的自托管多租户 AI Agent 云端沙箱网关。
+
+将任意兼容 OpenAI 协议的模型服务（OpenAI、xAI、DeepSeek、OpenRouter 或自建渠道）透明升级为**自带受控 Linux 代码执行沙箱**的 Agent 接口：任何标准聊天客户端（Cherry Studio、NextChat、ETOS LLM Studio、OpenAI SDK 等）无需安装本地插件，只需填入本网关分配的 `Base URL` 与 `ek_` 密钥，即可在多轮对话中无缝获得持久化的 `gVisor` 安全沙箱环境。
+
+---
+
+## 架构概览
+
+```text
+[通用聊天客户端 / OpenAI SDK]
+   │  POST /v1/chat/completions 或 POST /v1/responses (Bearer ek_xxx)
+   ▼
+┌─────────────────────────── Agent Sandbox Gateway (单一静态二进制) ───────────────────────────┐
+│                                                                                              │
+│  1. 控制面与嵌入式控制台 (/)                                                                 │
+│     • 自助注册 + 管理员审批激活 + 单用户并发沙箱配额控制                                     │
+│     • BYOK 多上游渠道管理：上游 API Key 经 AES-256-GCM 加密存储，绝不落盘明文、绝不注入沙箱 │
+│                                                                                              │
+│  2. 双协议 Harness 与无状态轨迹水合引擎 (/v1/*, /artifacts/*)                                │
+│     • 内置 5 项原子工具 (sandbox_bash / apply_patch / read_file / write_file / export_file)  │
+│     • 客户端本地 MCP 工具与云端内置沙箱工具自动分流、无损共存                                │
+│     • 前缀锚点哈希 (AnchorHash) + 轨迹水合展开 (Trajectory Rehydration)：                    │
+│       普通无状态客户端次轮仅回传纯文本历史时，自动找回原沙箱并向模型还原完整工具操作链       │
+│     • SSE reasoning_content 实时直播执行进度 + 5s `: ping` 注释心跳（防反向代理空闲断流）    │
+│                                                                                              │
+│  3. 沙箱运行时引擎 (Docker Engine Socket + gVisor runsc)                                     │
+│     • 无需宿主机开启嵌套虚拟化 (/dev/kvm)，基于 gVisor systrap 用户态内核强隔离系统调用      │
+│     • 只读根文件系统 + 独立 ext4 稀疏 Loop 镜像挂载 /workspace（硬控磁盘配额防写爆宿主机）   │
+│     • cgroups v2 三级冷却状态机：Hot (活跃) → Frozen (冻结保态) → Stopped → Archived (归档)  │
+│                                                                                              │
+│  4. 安全出站守卫与七层过滤网关 (SafeRouter + EgressProxy)                                    │
+│     • Docker --internal + enable_icc=false 纯内网隔离网桥（切断三/四层外网直连与容器互扫）   │
+│     • 沙箱出站强制经七层代理：锁死 80/443 端口、源 IP 级令牌桶限流与带宽限速                 │
+│     • net.Dialer.Control 内核连接前微秒级 IP 校验，拦截私网/CGNAT/变形 IP 与 DNS 重绑定      │
+│     • 可选双通道智能分流：指定域名后缀直连，其余流量经上游 HTTP/SOCKS5 代理（如 SSH 隧道）   │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 核心特性
+
+- **零客户端改造的多轮记忆与沙箱持久化**：传统 `/v1/chat/completions` 客户端无法处理服务端内置 `tool_calls`。网关在服务端闭环执行沙箱调用，对每轮对话骨架生成 `SHA-256` 前缀锚点哈希；后续轮次自动匹配锚点以复用同一沙箱容器，并在转发给上游模型前原地水合展开历史工具调用链（对超过 2 轮以前的大体积工具输出自动头尾折叠以节省 Token）。同时原生支持 `/v1/responses` (`previous_response_id`)。
+- **纵深安全边界**：
+  - **计算隔离**：默认使用 `gVisor (runsc)` 运行时、`CapDrop: ALL`、`no-new-privileges`、只读根文件系统、`pids-limit` 防 Fork 炸弹、禁用额外 Swap。
+  - **存储防炸盘**：Linux root 环境下自动创建固定配额（默认 2GB）的 `ext4` 稀疏镜像文件并通过 `loop` 挂载至 `/workspace`；所有宿主侧文件读取、补丁与导出均通过逐级 `Lstat` + `EvalSymlinks` 阻断路径穿越与软链接逃逸。
+  - **网络防滥用与防 SSRF**：物理切断容器 L3/L4 直连（阻断 ICMP、UDP 洪泛、Raw Socket 端口扫描与非标端口连接）；无论是用户自定义的上游模型 `Base URL` 还是沙箱内部出站请求，均经过 IANA 保留段 / CGNAT (`100.64.0.0/10`) / Fake-IP (`198.18.0.0/15`) / 自定义 `extra_blocked_cidrs` 及 302 重定向二次校验。
+- **单二进制开箱即用**：基于纯 Go `modernc.org/sqlite` 与 `embed.FS`，`CGO_ENABLED=0` 静态编译后单个可执行文件即包含后端网关、七层出站代理与完整的前端管理面板。
+
+---
+
+## 快速开始
+
+### 1. 编译
+
+需要 Go 1.24 或更高版本：
+
+```bash
+# 编译当前平台二进制 (输出至 bin/agent-sandbox-gateway)
+make build
+
+# 交叉编译 Linux x86_64 纯静态单二进制
+make build-linux
+
+# 运行全量单元测试与竞态检测
+make test
+```
+
+### 2. 初始化 Linux 沙箱宿主机（Debian / Ubuntu）
+
+仓库 `deploy/setup-cloud-host.sh` 提供了完全参数化的幂等初始化脚本，可自动安装 Docker CE、`gVisor (runsc --platform=systrap)`、构建 `agent-sandbox-base:latest` 沙箱基础镜像并创建 `--internal` 隔离网桥：
+
+```bash
+# 国际网络环境
+sudo ./deploy/setup-cloud-host.sh
+
+# 国内云主机环境（启用软件源加速构建）
+sudo ./deploy/setup-cloud-host.sh --use-cn-mirror
+```
+
+### 3. 配置与启动
+
+复制 `config.example.json` 为 `config.json` 并按需修改（若不提供配置文件，程序亦可使用安全默认值直接启动，并在 `data/master.key` 自动生成 256-bit 主密钥）：
+
+```bash
+cp config.example.json config.json
+./bin/agent-sandbox-gateway -config config.json
+```
+
+关键配置项（均支持环境变量覆盖）：
+
+| 配置路径 | 环境变量 | 说明 |
+| :--- | :--- | :--- |
+| `listen_addr` | `ASG_LISTEN_ADDR` | 控制台与 OpenAI 兼容 API 监听地址（默认 `127.0.0.1:8090`，建议配合反向代理或 Cloudflare Tunnel 暴露 HTTPS） |
+| `public_base_url` | `ASG_PUBLIC_BASE_URL` | 外部访问根地址（留空时自动依据 `X-Forwarded-Proto` 与 `Host` 动态推导） |
+| `data_dir` | `ASG_DATA_DIR` | SQLite 数据库与沙箱工作区镜像存放目录（默认 `./data`） |
+| `admin_username` | `ASG_ADMIN_USERNAME` | 指定管理员用户名（留空时系统**首个注册账号**自动成为已激活管理员） |
+| `network.tunnel_proxy_url` | `ASG_TUNNEL_PROXY_URL` | 可选上游代理地址（支持 `http://`、`https://`、`socks5://`、`socks5h://`）；留空时全部走防重绑定安全直连 |
+| `network.egress_listen_addr` | `ASG_EGRESS_LISTEN_ADDR` | 面向沙箱隔离网桥的七层出站代理监听地址（默认 `172.28.0.1:3128`） |
+| `network.extra_blocked_cidrs` | `ASG_EXTRA_BLOCKED_CIDRS` | 逗号分隔的自定义额外封禁网段（在标准私网/保留段基础上追加黑洞拦截） |
+| `sandbox.runtime` | `ASG_SANDBOX_RUNTIME` | OCI 容器运行时（默认 `runsc`，本地开发调试可设为 `runc`） |
+
+---
+
+## 可选：无代理二进制的 SSH 反向隧道分流部署
+
+当沙箱宿主机位于受限网络环境（不便直接在云主机上安装跨境代理客户端，但无法直连海外模型 API 或 GitHub）时，可利用另一台具备出站代理能力的跳板节点通过标准 SSH 反向端口转发提供上游通道：
+
+1. **在跳板节点隔离代理出口**（若跳板机运行 `mihomo`，可参考 `deploy/mihomo-sandbox-patch.yaml` 新增仅监听 `127.0.0.1:7895` 的独立 `listener` 并通过 `proxy:` 硬绑专用策略组，使其跳过全局规则表，与日常自用出口及跳板机局域网彻底隔离）。
+2. **在跳板节点生成受限隧道密钥并注册保活服务**：
+   ```bash
+   sudo ./deploy/setup-home-relay.sh \
+     --remote-host <宿主机公网IP或域名> \
+     --local-proxy-port 7895 \
+     --remote-tunnel-port 17890
+   ```
+3. **在沙箱宿主机写入仅允许端口转发的受限公钥**（禁止获取宿主机 Shell）：
+   ```bash
+   sudo ./deploy/setup-cloud-host.sh \
+     --tunnel-port 17890 \
+     --tunnel-pubkey '<上一步输出的公钥内容>'
+   ```
+4. 在跳板节点启动隧道 `sudo systemctl start sandbox-ssh-tunnel`，并在宿主机 `config.json` 中设置 `"tunnel_proxy_url": "http://127.0.0.1:17890"`。此后命中 `direct_domains` 的镜像源与国内接口走宿主机直连，其余海外请求经 `127.0.0.1:17890` 隧道转发。
+
+---
+
+## 使用流程
+
+1. 打开浏览器访问控制台，注册首个账号（自动获得管理员权限）。
+2. 邀请朋友在同一页面自行注册账号（默认处于“等待管理员授权激活”状态），管理员在**「用户审批」**标签页一键批准激活并设置其并发活跃沙箱配额。
+3. 用户在**「上游与密钥」**标签页填入自己的上游模型 `Base URL`（如 `https://api.openai.com/v1`）与 `API Key`，随后签发绑定该渠道的网关密钥 `ek_...`。
+4. 在任意 OpenAI 兼容客户端中填写控制台展示的网关 `Base URL`（`https://<你的网关域名>/v1`）与 `ek_...` 密钥即可开始对话。
+   - 如需单次临时覆盖上游密钥，亦可在客户端填入复合格式 `ek_xxx:sk-临时上游Key`。
+
+---
+
+## 内置沙箱工具清单
+
+| 工具名称 | 功能说明 |
+| :--- | :--- |
+| `sandbox_bash` | 在持久化 `/workspace` 目录执行 Shell 命令，带超时强杀与超 32KB 头尾保留截断保护 |
+| `sandbox_apply_patch` | 应用结构化代码补丁（同时支持 V4A `*** Begin Patch` 语法与标准 Unified Diff），原子两阶段写入 |
+| `sandbox_read_file` | 按行号范围分页读取 `/workspace` 内文件并附带行号 |
+| `sandbox_write_file` | 在 `/workspace` 内创建或覆盖写入文本文件（自动创建父目录） |
+| `sandbox_export_file` | 为沙箱内生成的图片、报表或构建产物签发短效 HMAC-SHA256 签名下载链接 (`/artifacts/...`) |
