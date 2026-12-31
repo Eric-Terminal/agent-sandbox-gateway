@@ -59,6 +59,9 @@ type Manager interface {
 	// Reset 强制销毁沙箱运行态；若 wipeWorkspace 为 true 则同时清空其工作区磁盘镜像。
 	Reset(ctx context.Context, userID int64, sandboxID string, wipeWorkspace bool) error
 
+	// Destroy 彻底物理销毁沙箱（移除容器、删除宿主机工作区/稀疏镜像/压缩归档文件，并清除数据库沙箱与关联轨迹记录）。
+	Destroy(ctx context.Context, userID int64, sandboxID string) error
+
 	// FindUserBySandboxIP 根据沙箱内网源 IP 反查当前活跃沙箱标识（供七层出站代理审计与限流关联）。
 	FindSandboxByIP(ip string) (sandboxID string, userID int64, ok bool)
 

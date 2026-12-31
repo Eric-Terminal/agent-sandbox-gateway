@@ -234,13 +234,60 @@ func (w *WorkspaceManager) Restore(ctx context.Context, sandboxID, workspaceDir,
 
 // Wipe 卸载并彻底删除沙箱工作区、稀疏盘与归档包。
 func (w *WorkspaceManager) Wipe(ctx context.Context, sandboxID, workspaceDir, loopImgPath, archivePath string) error {
-	_ = w.Unmount(ctx, workspaceDir, loopImgPath)
-	if archivePath != "" {
-		_ = os.Remove(archivePath)
+	return w.Destroy(ctx, sandboxID, workspaceDir, loopImgPath, archivePath)
+}
+
+// Destroy 强制卸载该沙箱可能存在的全部 loop 挂载点，并彻底物理删除其宿主机目录、稀疏镜像及归档文件。
+func (w *WorkspaceManager) Destroy(ctx context.Context, sandboxID, workspaceDir, loopImgPath, archivePath string) error {
+	cleanID := strings.TrimSpace(sandboxID)
+	if cleanID == "" || strings.ContainsAny(cleanID, `/\`) || cleanID == "." || cleanID == ".." {
+		return fmt.Errorf("非法沙箱标识，拒绝删除工作区: %q", sandboxID)
 	}
-	baseDir := w.SandboxBaseDir(sandboxID)
+
+	baseDir := w.SandboxBaseDir(cleanID)
+	if !isWithinDir(w.rootDir, baseDir) || filepath.Clean(baseDir) == filepath.Clean(w.rootDir) {
+		return fmt.Errorf("沙箱目录越界，拒绝物理删除: %s", baseDir)
+	}
+
+	// 无论数据库是否记录 loopImgPath，均检查已知挂载目录并在 Linux 下卸载，防止残留 loop 设备占用。
+	defaultMountDir := filepath.Join(baseDir, "fs")
+	mountCandidates := []string{defaultMountDir}
+	if workspaceDir != "" && filepath.Clean(workspaceDir) != filepath.Clean(defaultMountDir) {
+		mountCandidates = append(mountCandidates, workspaceDir)
+	}
+	for _, dir := range mountCandidates {
+		if err := w.unmountIfMounted(ctx, dir); err != nil {
+			return err
+		}
+	}
+
+	// 删除可能位于独立路径的稀疏镜像与压缩归档包（.img / .tar.zst / .tar.gz / .img.zst / .img.gz）。
+	for _, extraPath := range []string{loopImgPath, archivePath} {
+		if strings.TrimSpace(extraPath) == "" {
+			continue
+		}
+		if err := os.Remove(extraPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("删除沙箱磁盘文件 %s 失败: %w", filepath.Base(extraPath), err)
+		}
+	}
+
 	if err := os.RemoveAll(baseDir); err != nil {
-		return fmt.Errorf("清空沙箱工作区失败: %w", err)
+		return fmt.Errorf("物理删除沙箱工作区目录失败: %w", err)
+	}
+	return nil
+}
+
+// unmountIfMounted 在 Linux 下检测目标目录是否为挂载点并执行惰性卸载。
+func (w *WorkspaceManager) unmountIfMounted(ctx context.Context, dir string) error {
+	if dir == "" || runtime.GOOS != "linux" {
+		return nil
+	}
+	if !isMountPoint(dir) {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "umount", "-l", dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("卸载工作区挂载点失败: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

@@ -306,6 +306,62 @@ func (s *SQLiteStore) GetResponseRecord(ctx context.Context, userID int64, respo
 	return &rec, nil
 }
 
+// DeleteSandboxTrajectories 原子删除绑定指定沙箱的所有多轮轨迹锚点与 Responses 状态记录。
+func (s *SQLiteStore) DeleteSandboxTrajectories(ctx context.Context, sandboxID string) error {
+	if strings.TrimSpace(sandboxID) == "" {
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开启清理沙箱轨迹事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM turn_trajectories WHERE sandbox_id = ?`, sandboxID); err != nil {
+		return fmt.Errorf("删除沙箱多轮轨迹失败: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM response_records WHERE sandbox_id = ?`, sandboxID); err != nil {
+		return fmt.Errorf("删除沙箱 Responses 记录失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交清理沙箱轨迹事务失败: %w", err)
+	}
+	return nil
+}
+
+// PruneExpiredData 定期清理已过期 Web 登录会话，并在 trajectoryCutoff 非零时清理陈旧轨迹与 Responses 记录。
+func (s *SQLiteStore) PruneExpiredData(ctx context.Context, now, trajectoryCutoff time.Time) error {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开启过期数据清理事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM web_sessions WHERE expires_at < ?`, timeToUnixNano(now)); err != nil {
+		return fmt.Errorf("清理过期 Web 会话失败: %w", err)
+	}
+
+	if !trajectoryCutoff.IsZero() {
+		cutoffNS := timeToUnixNano(trajectoryCutoff)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM turn_trajectories WHERE created_at < ?`, cutoffNS); err != nil {
+			return fmt.Errorf("清理陈旧多轮轨迹失败: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM response_records WHERE created_at < ?`, cutoffNS); err != nil {
+			return fmt.Errorf("清理陈旧 Responses 记录失败: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交过期数据清理事务失败: %w", err)
+	}
+	return nil
+}
+
 func scanSandbox(scanner rowScanner) (*model.SandboxInfo, error) {
 	var (
 		info         model.SandboxInfo

@@ -45,7 +45,9 @@
     "default_max_concurrent": 3,
     "freeze_idle_minutes": 5,
     "stop_idle_minutes": 30,
-    "archive_idle_hours": 168,
+    "archive_idle_hours": 72,
+    "expire_idle_hours": 720,
+    "max_retained_per_user": 15,
     "use_loop_disk": true
   },
   "harness": {

@@ -53,6 +53,8 @@ type SandboxConfig struct {
 	FreezeIdleMinutes    int     `json:"freeze_idle_minutes"`
 	StopIdleMinutes      int     `json:"stop_idle_minutes"`
 	ArchiveIdleHours     int     `json:"archive_idle_hours"`
+	ExpireIdleHours      int     `json:"expire_idle_hours"`
+	MaxRetainedPerUser   int     `json:"max_retained_per_user"`
 	UseLoopDisk          bool    `json:"use_loop_disk"`
 }
 
@@ -112,7 +114,9 @@ func Default() Config {
 			DefaultMaxConcurrent: 3,
 			FreezeIdleMinutes:    5,
 			StopIdleMinutes:      30,
-			ArchiveIdleHours:     168,
+			ArchiveIdleHours:     72,  // 闲置 3 天自动压缩归档省磁盘
+			ExpireIdleHours:      720, // 闲置 30 天彻底物理删除沙箱与轨迹
+			MaxRetainedPerUser:   15,  // 单用户最多保留 15 个沙箱工作区，超出按 LRU 自动淘汰最旧非活跃沙箱
 			UseLoopDisk:          true,
 		},
 		Harness: HarnessConfig{

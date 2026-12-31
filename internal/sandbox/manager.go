@@ -213,6 +213,8 @@ func (m *DockerManager) Acquire(ctx context.Context, userID int64, maxConcurrent
 		return nil, fmt.Errorf("持久化新沙箱记录失败: %w", err)
 	}
 	m.registerIP(containerIP, info.ID, info.UserID)
+	// 新建沙箱落盘后顺手按单用户存量上限执行 LRU 淘汰，防止短时高频建新会话撑爆宿主机磁盘。
+	m.pruneUserExcessSandboxesLocked(ctx, userID, info.ID)
 	return info, nil
 }
 
@@ -578,6 +580,11 @@ func (m *DockerManager) Reset(ctx context.Context, userID int64, sandboxID strin
 	}
 
 	return m.repo.UpsertSandbox(ctx, info)
+}
+
+// Destroy 彻底物理销毁指定沙箱：强制移除容器、注销 IP 映射、删除宿主机工作区/镜像/归档，并清理数据库沙箱与关联轨迹记录。
+func (m *DockerManager) Destroy(ctx context.Context, userID int64, sandboxID string) error {
+	return m.destroySandbox(ctx, userID, sandboxID)
 }
 
 // FindSandboxByIP 根据沙箱内网 IP 反查所属沙箱与用户标识，供出站代理限流与审计关联。

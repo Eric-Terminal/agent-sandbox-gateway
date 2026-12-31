@@ -681,3 +681,90 @@ func TestBootstrapAndInviteCodes(t *testing.T) {
 		t.Fatalf("删除后期望剩余 2 条激活码，实际: %+v, err=%v", finalList, err)
 	}
 }
+
+func TestDeleteSandboxTrajectoriesAndPruneExpiredData(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+
+	u, err := st.CreateUser(ctx, "gc_user", "hash", model.RoleUser, model.StatusActive, 3)
+	if err != nil {
+		t.Fatalf("创建测试用户失败: %v", err)
+	}
+
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-40 * 24 * time.Hour)
+	recentTime := now.Add(-2 * 24 * time.Hour)
+
+	// 1. 准备两套沙箱的多轮轨迹与 Responses 记录，验证按 sandbox_id 精准删除
+	trajs := []*model.TurnTrajectory{
+		{AnchorHash: "h-del-1", UserID: u.ID, ChannelID: 1, SandboxID: "sbx-del", CreatedAt: recentTime},
+		{AnchorHash: "h-old-1", UserID: u.ID, ChannelID: 1, SandboxID: "sbx-keep", CreatedAt: oldTime},
+		{AnchorHash: "h-new-1", UserID: u.ID, ChannelID: 1, SandboxID: "sbx-keep", CreatedAt: recentTime},
+	}
+	for _, tr := range trajs {
+		if err := st.SaveTurnTrajectory(ctx, tr); err != nil {
+			t.Fatalf("保存轨迹失败: %v", err)
+		}
+	}
+	recs := []*model.ResponseRecord{
+		{ResponseID: "resp-del", UserID: u.ID, ChannelID: 1, SandboxID: "sbx-del", CreatedAt: recentTime},
+		{ResponseID: "resp-old", UserID: u.ID, ChannelID: 1, SandboxID: "sbx-keep", CreatedAt: oldTime},
+		{ResponseID: "resp-new", UserID: u.ID, ChannelID: 1, SandboxID: "sbx-keep", CreatedAt: recentTime},
+	}
+	for _, rec := range recs {
+		if err := st.SaveResponseRecord(ctx, rec); err != nil {
+			t.Fatalf("保存 ResponseRecord 失败: %v", err)
+		}
+	}
+
+	if err := st.DeleteSandboxTrajectories(ctx, "sbx-del"); err != nil {
+		t.Fatalf("DeleteSandboxTrajectories 失败: %v", err)
+	}
+	gotTrajs, err := st.GetTurnTrajectoriesByHashes(ctx, u.ID, []string{"h-del-1", "h-old-1", "h-new-1"})
+	if err != nil || len(gotTrajs) != 2 || gotTrajs["h-del-1"].AnchorHash != "" {
+		t.Fatalf("期望仅删除 sbx-del 的轨迹，实际剩余: %+v, err=%v", gotTrajs, err)
+	}
+	if _, err := st.GetResponseRecord(ctx, u.ID, "resp-del"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("期望 resp-del 已被删除，实际: %v", err)
+	}
+	if _, err := st.GetResponseRecord(ctx, u.ID, "resp-new"); err != nil {
+		t.Fatalf("期望 resp-new 保留，实际: %v", err)
+	}
+
+	// 2. 准备过期与有效 Web 会话，验证 PruneExpiredData 零值 cutoff 仅清会话、非零 cutoff 连带清陈旧轨迹
+	if err := st.CreateWebSession(ctx, "sess-expired", u.ID, now.Add(-time.Minute)); err != nil {
+		t.Fatalf("创建过期会话失败: %v", err)
+	}
+	if err := st.CreateWebSession(ctx, "sess-valid", u.ID, now.Add(time.Hour)); err != nil {
+		t.Fatalf("创建有效会话失败: %v", err)
+	}
+
+	if err := st.PruneExpiredData(ctx, now, time.Time{}); err != nil {
+		t.Fatalf("零值 cutoff 调用 PruneExpiredData 失败: %v", err)
+	}
+	var sessCount int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM web_sessions`).Scan(&sessCount); err != nil || sessCount != 1 {
+		t.Fatalf("期望清理过期会话后仅剩 1 条有效会话，实际 count=%d, err=%v", sessCount, err)
+	}
+	if _, err := st.GetResponseRecord(ctx, u.ID, "resp-old"); err != nil {
+		t.Fatalf("零值 cutoff 不应删除陈旧轨迹，实际: %v", err)
+	}
+
+	// 使用 30 天 cutoff 清理陈旧轨迹与 Responses 记录，保留近期数据
+	if err := st.PruneExpiredData(ctx, now, now.Add(-30*24*time.Hour)); err != nil {
+		t.Fatalf("PruneExpiredData 失败: %v", err)
+	}
+	afterTrajs, err := st.GetTurnTrajectoriesByHashes(ctx, u.ID, []string{"h-old-1", "h-new-1"})
+	if err != nil || len(afterTrajs) != 1 || afterTrajs["h-new-1"].AnchorHash != "h-new-1" {
+		t.Fatalf("期望仅保留近期轨迹 h-new-1，实际: %+v, err=%v", afterTrajs, err)
+	}
+	if _, err := st.GetResponseRecord(ctx, u.ID, "resp-old"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("期望陈旧 resp-old 已被清理，实际: %v", err)
+	}
+	if _, err := st.GetResponseRecord(ctx, u.ID, "resp-new"); err != nil {
+		t.Fatalf("期望近期 resp-new 仍保留，实际: %v", err)
+	}
+	if _, err := st.GetUserByWebSession(ctx, "sess-valid", now); err != nil {
+		t.Fatalf("期望有效会话 sess-valid 未被误删，实际: %v", err)
+	}
+}

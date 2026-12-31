@@ -245,7 +245,9 @@ func (r *mockRepo) GetResponseRecord(_ context.Context, userID int64, responseID
 	return &copied, nil
 }
 
-func (r *mockRepo) Close() error { return nil }
+func (r *mockRepo) DeleteSandboxTrajectories(context.Context, string) error        { return nil }
+func (r *mockRepo) PruneExpiredData(context.Context, time.Time, time.Time) error   { return nil }
+func (r *mockRepo) Close() error                                                   { return nil }
 
 // mockSandboxManager 在临时目录模拟真实工作区文件读写与沙箱分配记录。
 type mockSandboxManager struct {
@@ -376,6 +378,7 @@ func (m *mockSandboxManager) ListByUser(context.Context, int64) ([]model.Sandbox
 	return nil, nil
 }
 func (m *mockSandboxManager) Reset(context.Context, int64, string, bool) error { return nil }
+func (m *mockSandboxManager) Destroy(context.Context, int64, string) error     { return nil }
 func (m *mockSandboxManager) FindSandboxByIP(string) (string, int64, bool)     { return "", 0, false }
 func (m *mockSandboxManager) StartLifecycleWorker(context.Context)             {}
 func (m *mockSandboxManager) Close() error                                     { return nil }

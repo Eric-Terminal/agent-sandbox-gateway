@@ -28,7 +28,7 @@
 │  3. 沙箱运行时引擎 (Docker Engine Socket + gVisor runsc)                                     │
 │     • 无需宿主机开启嵌套虚拟化 (/dev/kvm)，基于 gVisor systrap 用户态内核强隔离系统调用      │
 │     • 只读根文件系统 + 独立 ext4 稀疏 Loop 镜像挂载 /workspace（硬控磁盘配额防写爆宿主机）   │
-│     • cgroups v2 三级冷却状态机：Hot (活跃) → Frozen (冻结保态) → Stopped → Archived (归档)  │
+│     • 四级冷却与容量淘汰：Hot → Frozen → Stopped → Archived → 超期销毁 & 单用户存量 LRU 淘汰 │
 │                                                                                              │
 │  4. 安全出站守卫与七层过滤网关 (SafeRouter + EgressProxy)                                    │
 │     • Docker --internal + enable_icc=false 纯内网隔离网桥（切断三/四层外网直连与容器互扫）   │

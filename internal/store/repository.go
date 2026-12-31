@@ -74,6 +74,10 @@ type Repository interface {
 	GetTurnTrajectoriesByHashes(ctx context.Context, userID int64, hashes []string) (map[string]model.TurnTrajectory, error)
 	SaveResponseRecord(ctx context.Context, rec *model.ResponseRecord) error
 	GetResponseRecord(ctx context.Context, userID int64, responseID string) (*model.ResponseRecord, error)
+	// DeleteSandboxTrajectories 清理绑定指定沙箱的所有多轮轨迹锚点与 Responses 记录（随沙箱物理销毁同步调用）。
+	DeleteSandboxTrajectories(ctx context.Context, sandboxID string) error
+	// PruneExpiredData 定期清理已过期的 Web 会话及早于 trajectoryCutoff 的陈旧对话轨迹与 Responses 记录。
+	PruneExpiredData(ctx context.Context, now, trajectoryCutoff time.Time) error
 
 	Close() error
 }
