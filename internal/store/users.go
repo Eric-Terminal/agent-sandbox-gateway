@@ -50,7 +50,7 @@ func (s *SQLiteStore) CreateUser(
 
 func (s *SQLiteStore) GetUserByUsername(ctx context.Context, username string) (*model.User, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, username, password_hash, role, status, invite_code, max_concurrent_sandboxes, created_at, updated_at
+		SELECT id, username, password_hash, role, status, invite_code, two_factor_enabled, max_concurrent_sandboxes, created_at, updated_at
 		FROM users
 		WHERE username = ?
 	`, username)
@@ -66,7 +66,7 @@ func (s *SQLiteStore) GetUserByUsername(ctx context.Context, username string) (*
 
 func (s *SQLiteStore) GetUserByID(ctx context.Context, id int64) (*model.User, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, username, password_hash, role, status, invite_code, max_concurrent_sandboxes, created_at, updated_at
+		SELECT id, username, password_hash, role, status, invite_code, two_factor_enabled, max_concurrent_sandboxes, created_at, updated_at
 		FROM users
 		WHERE id = ?
 	`, id)
@@ -90,7 +90,7 @@ func (s *SQLiteStore) CountUsers(ctx context.Context) (int, error) {
 
 func (s *SQLiteStore) ListUsers(ctx context.Context) ([]model.User, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, username, password_hash, role, status, invite_code, max_concurrent_sandboxes, created_at, updated_at
+		SELECT id, username, password_hash, role, status, invite_code, two_factor_enabled, max_concurrent_sandboxes, created_at, updated_at
 		FROM users
 		ORDER BY id ASC
 	`)
@@ -182,6 +182,7 @@ func (s *SQLiteStore) GetUserByWebSession(ctx context.Context, tokenHash string,
 		u         model.User
 		role      string
 		status    string
+		twoFAInt  int
 		createdNS int64
 		updatedNS int64
 		expiresNS int64
@@ -189,13 +190,13 @@ func (s *SQLiteStore) GetUserByWebSession(ctx context.Context, tokenHash string,
 
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
-			u.id, u.username, u.password_hash, u.role, u.status, u.invite_code, u.max_concurrent_sandboxes, u.created_at, u.updated_at,
+			u.id, u.username, u.password_hash, u.role, u.status, u.invite_code, u.two_factor_enabled, u.max_concurrent_sandboxes, u.created_at, u.updated_at,
 			ws.expires_at
 		FROM web_sessions ws
 		INNER JOIN users u ON u.id = ws.user_id
 		WHERE ws.token_hash = ?
 	`, tokenHash).Scan(
-		&u.ID, &u.Username, &u.PasswordHash, &role, &status, &u.InviteCode, &u.MaxConcurrentSandboxes, &createdNS, &updatedNS,
+		&u.ID, &u.Username, &u.PasswordHash, &role, &status, &u.InviteCode, &twoFAInt, &u.MaxConcurrentSandboxes, &createdNS, &updatedNS,
 		&expiresNS,
 	)
 	if err != nil {
@@ -212,6 +213,7 @@ func (s *SQLiteStore) GetUserByWebSession(ctx context.Context, tokenHash string,
 
 	u.Role = model.UserRole(role)
 	u.Status = model.UserStatus(status)
+	u.TwoFactorEnabled = twoFAInt != 0
 	u.CreatedAt = unixNanoToTime(createdNS)
 	u.UpdatedAt = unixNanoToTime(updatedNS)
 	return &u, nil
@@ -240,16 +242,18 @@ func scanUser(scanner rowScanner) (*model.User, error) {
 		u         model.User
 		role      string
 		status    string
+		twoFAInt  int
 		createdNS int64
 		updatedNS int64
 	)
 	if err := scanner.Scan(
-		&u.ID, &u.Username, &u.PasswordHash, &role, &status, &u.InviteCode, &u.MaxConcurrentSandboxes, &createdNS, &updatedNS,
+		&u.ID, &u.Username, &u.PasswordHash, &role, &status, &u.InviteCode, &twoFAInt, &u.MaxConcurrentSandboxes, &createdNS, &updatedNS,
 	); err != nil {
 		return nil, err
 	}
 	u.Role = model.UserRole(role)
 	u.Status = model.UserStatus(status)
+	u.TwoFactorEnabled = twoFAInt != 0
 	u.CreatedAt = unixNanoToTime(createdNS)
 	u.UpdatedAt = unixNanoToTime(updatedNS)
 	return &u, nil

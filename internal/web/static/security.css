@@ -1,0 +1,448 @@
+/* 账号安全、Passkey 与双因素认证 (2FA) 样式 */
+
+/* 登录页 Passkey 区块与 2FA 两步验证 */
+.auth-passkey-section {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.auth-passkey-hint {
+  text-align: center;
+  line-height: 1.5;
+}
+
+.auth-2fa-box {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.twofa-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.twofa-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.twofa-header p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.twofa-tabs {
+  margin-bottom: 0;
+}
+
+.twofa-code-input {
+  text-align: center;
+  font-size: 18px !important;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  padding: 11px 12px !important;
+}
+.twofa-code-input.is-recovery {
+  font-size: 15px !important;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.twofa-footer {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+/* 账号安全中心整体容器 */
+.security-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.security-loading {
+  padding: 28px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+/* 顶部身份验证密码栏 */
+.security-verify-bar {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.security-verify-bar.is-attention {
+  border-color: var(--warning);
+  box-shadow: 0 0 0 3px var(--warning-soft);
+}
+.security-verify-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.security-verify-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.security-verify-tip {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* 新生成应急恢复码醒目卡片 */
+.recovery-reveal-card {
+  border: 1px solid var(--warning);
+  background: var(--warning-soft);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.recovery-reveal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.recovery-reveal-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--warning);
+}
+.recovery-reveal-desc {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.recovery-codes-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.recovery-code-item {
+  padding: 8px 6px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-align: center;
+  color: var(--text-primary);
+  user-select: all;
+}
+.recovery-reveal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 安全分区卡片 */
+.security-section {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-page);
+  overflow: hidden;
+}
+.security-section-head {
+  padding: 13px 16px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.security-section-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.security-section-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.security-section-title-line h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.security-section-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+.security-section-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 2FA 恢复码状态子条 */
+.security-sub-row {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.security-sub-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+.security-sub-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* 内联提示与内联确认条 */
+.security-notice {
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.security-notice-warn {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.security-notice-info {
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.inline-confirm-bar {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.inline-confirm-text {
+  font-size: 12px;
+  color: var(--danger);
+  line-height: 1.5;
+  flex: 1;
+  min-width: 200px;
+}
+.inline-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* TOTP 二维码绑定向导 */
+.totp-setup-box {
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: 176px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.totp-qr-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.totp-qr-frame {
+  width: 168px;
+  height: 168px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.totp-qr-frame img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+.totp-setup-right {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.totp-secret-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.totp-secret-code {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  word-break: break-all;
+}
+
+/* Passkey 列表与添加面板 */
+.passkey-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+.passkey-item {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.passkey-item:last-child {
+  border-bottom: 0;
+}
+.passkey-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 180px;
+  flex: 1;
+}
+.passkey-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.passkey-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.passkey-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.passkey-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+.passkey-rename-row input {
+  flex: 1;
+  min-width: 160px;
+  padding: 6px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.passkey-add-box {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.security-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+}
+
+@media (max-width: 680px) {
+  .recovery-codes-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .totp-setup-box {
+    grid-template-columns: 1fr;
+  }
+  .totp-qr-wrap {
+    align-items: flex-start;
+  }
+}

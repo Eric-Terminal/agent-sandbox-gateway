@@ -33,6 +33,25 @@ type Repository interface {
 	UpdateUserStatusAndQuota(ctx context.Context, userID int64, status model.UserStatus, maxSandboxes int) error
 	UpdateUserPassword(ctx context.Context, userID int64, passwordHash string) error
 
+	// 双因素认证 (2FA)、TOTP 验证器、WebAuthn Passkey 与一次性应急恢复码管理
+	SetUserTwoFactorEnabled(ctx context.Context, userID int64, enabled bool) error
+	UpsertUserTOTP(ctx context.Context, totp *model.UserTOTP) error
+	GetUserTOTP(ctx context.Context, userID int64) (*model.UserTOTP, error)
+	// AdvanceUserTOTPStep 仅在 verified=1 且 last_used_step < newStep 时原子推进时间步，防止同一 30s 窗口内验证码并发重放。
+	AdvanceUserTOTPStep(ctx context.Context, userID int64, newStep int64) (bool, error)
+	DeleteUserTOTP(ctx context.Context, userID int64) error
+	CreateUserPasskey(ctx context.Context, pk *model.UserPasskey) (*model.UserPasskey, error)
+	GetUserPasskeyByCredentialID(ctx context.Context, credentialID string) (*model.UserPasskey, error)
+	ListUserPasskeys(ctx context.Context, userID int64) ([]model.UserPasskey, error)
+	UpdateUserPasskeyUsage(ctx context.Context, passkeyID int64, signCount uint32, usedAt time.Time) error
+	RenameUserPasskey(ctx context.Context, userID, passkeyID int64, name string) error
+	DeleteUserPasskey(ctx context.Context, userID, passkeyID int64) error
+	ReplaceUserRecoveryCodes(ctx context.Context, userID int64, codeHashes []string) error
+	ConsumeUserRecoveryCode(ctx context.Context, userID int64, codeHash string, usedAt time.Time) (bool, error)
+	CountUnusedRecoveryCodes(ctx context.Context, userID int64) (int, error)
+	// ResetUserMFA 在单事务内关闭指定用户的 2FA 开关并清空其 TOTP、Passkey 与恢复码（供管理员应急解锁丢失设备的成员）。
+	ResetUserMFA(ctx context.Context, userID int64) error
+
 	// 注册激活码管理
 	CreateInviteCode(ctx context.Context, invite *model.InviteCode) (*model.InviteCode, error)
 	ListInviteCodes(ctx context.Context) ([]model.InviteCode, error)

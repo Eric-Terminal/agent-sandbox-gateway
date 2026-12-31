@@ -1,0 +1,222 @@
+package web
+
+import (
+	"context"
+	"sort"
+	"time"
+
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
+)
+
+func (m *mockRepo) SetUserTwoFactorEnabled(_ context.Context, userID int64, enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[userID]
+	if !ok {
+		return store.ErrNotFound
+	}
+	u.TwoFactorEnabled = enabled
+	u.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+func (m *mockRepo) UpsertUserTOTP(_ context.Context, totp *model.UserTOTP) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[totp.UserID]; !ok {
+		return store.ErrNotFound
+	}
+	now := time.Now().UTC()
+	cp := *totp
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = now
+	}
+	cp.UpdatedAt = now
+	m.totps[totp.UserID] = &cp
+	return nil
+}
+
+func (m *mockRepo) GetUserTOTP(_ context.Context, userID int64) (*model.UserTOTP, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.totps[userID]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	cp := *t
+	return &cp, nil
+}
+
+func (m *mockRepo) AdvanceUserTOTPStep(_ context.Context, userID int64, newStep int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.totps[userID]
+	if !ok || !t.Verified || t.LastUsedStep >= newStep {
+		return false, nil
+	}
+	t.LastUsedStep = newStep
+	t.UpdatedAt = time.Now().UTC()
+	return true, nil
+}
+
+func (m *mockRepo) DeleteUserTOTP(_ context.Context, userID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.totps[userID]; !ok {
+		return store.ErrNotFound
+	}
+	delete(m.totps, userID)
+	return nil
+}
+
+func clonePasskey(pk *model.UserPasskey) model.UserPasskey {
+	cp := *pk
+	cp.Transports = append([]string(nil), pk.Transports...)
+	if pk.LastUsedAt != nil {
+		t := *pk.LastUsedAt
+		cp.LastUsedAt = &t
+	}
+	return cp
+}
+
+func (m *mockRepo) CreateUserPasskey(_ context.Context, pk *model.UserPasskey) (*model.UserPasskey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[pk.UserID]; !ok {
+		return nil, store.ErrNotFound
+	}
+	for _, ex := range m.passkeys {
+		if ex.CredentialID == pk.CredentialID {
+			return nil, store.ErrAlreadyExists
+		}
+	}
+	cp := clonePasskey(pk)
+	cp.ID = m.nextPasskeyID
+	m.nextPasskeyID++
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = time.Now().UTC()
+	}
+	m.passkeys[cp.ID] = &cp
+	out := clonePasskey(&cp)
+	return &out, nil
+}
+
+func (m *mockRepo) GetUserPasskeyByCredentialID(_ context.Context, credentialID string) (*model.UserPasskey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, ex := range m.passkeys {
+		if ex.CredentialID == credentialID {
+			out := clonePasskey(ex)
+			return &out, nil
+		}
+	}
+	return nil, store.ErrNotFound
+}
+
+func (m *mockRepo) ListUserPasskeys(_ context.Context, userID int64) ([]model.UserPasskey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := make([]model.UserPasskey, 0)
+	for _, ex := range m.passkeys {
+		if ex.UserID == userID {
+			list = append(list, clonePasskey(ex))
+		}
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].ID > list[j].ID })
+	return list, nil
+}
+
+func (m *mockRepo) UpdateUserPasskeyUsage(_ context.Context, passkeyID int64, signCount uint32, usedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex, ok := m.passkeys[passkeyID]
+	if !ok {
+		return store.ErrNotFound
+	}
+	ex.SignCount = signCount
+	t := usedAt.UTC()
+	ex.LastUsedAt = &t
+	return nil
+}
+
+func (m *mockRepo) RenameUserPasskey(_ context.Context, userID, passkeyID int64, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex, ok := m.passkeys[passkeyID]
+	if !ok || ex.UserID != userID {
+		return store.ErrNotFound
+	}
+	ex.Name = name
+	return nil
+}
+
+func (m *mockRepo) DeleteUserPasskey(_ context.Context, userID, passkeyID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex, ok := m.passkeys[passkeyID]
+	if !ok || ex.UserID != userID {
+		return store.ErrNotFound
+	}
+	delete(m.passkeys, passkeyID)
+	return nil
+}
+
+func (m *mockRepo) ReplaceUserRecoveryCodes(_ context.Context, userID int64, codeHashes []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[userID]; !ok {
+		return store.ErrNotFound
+	}
+	codes := make(map[string]bool, len(codeHashes))
+	for _, h := range codeHashes {
+		codes[h] = false
+	}
+	m.recoveryCodes[userID] = codes
+	return nil
+}
+
+func (m *mockRepo) ConsumeUserRecoveryCode(_ context.Context, userID int64, codeHash string, _ time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	codes := m.recoveryCodes[userID]
+	if codes == nil {
+		return false, nil
+	}
+	used, exists := codes[codeHash]
+	if !exists || used {
+		return false, nil
+	}
+	codes[codeHash] = true
+	return true, nil
+}
+
+func (m *mockRepo) CountUnusedRecoveryCodes(_ context.Context, userID int64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int
+	for _, used := range m.recoveryCodes[userID] {
+		if !used {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *mockRepo) ResetUserMFA(_ context.Context, userID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[userID]
+	if !ok {
+		return store.ErrNotFound
+	}
+	u.TwoFactorEnabled = false
+	delete(m.totps, userID)
+	for id, pk := range m.passkeys {
+		if pk.UserID == userID {
+			delete(m.passkeys, id)
+		}
+	}
+	delete(m.recoveryCodes, userID)
+	return nil
+}

@@ -155,6 +155,7 @@
       passwordInput.placeholder = "请设置管理员密码（至少 8 位）";
       hint.classList.add("hidden");
       submitBtn.textContent = "创建管理员并进入控制台";
+      window.ASGSecurity?.syncAuthMode({ needsSetup: true, authMode: state.authMode });
       return;
     }
 
@@ -171,6 +172,7 @@
     passwordInput.placeholder = isReg ? "请设置密码（至少 8 位）" : "请输入密码";
     hint.classList.toggle("hidden", !isReg);
     submitBtn.textContent = isReg ? "注册并进入" : "登录";
+    window.ASGSecurity?.syncAuthMode({ needsSetup: false, authMode: state.authMode });
   }
 
   function switchAuthMode(mode) {
@@ -186,6 +188,7 @@
   function closeAllModals() {
     document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
     state.confirmCallback = null;
+    window.ASGSecurity?.onCloseModal();
     const envVal = $("env-value");
     if (envVal && envVal.type !== "password") {
       envVal.type = "password";
@@ -234,6 +237,7 @@
       state.authMode = "login";
     }
 
+    window.ASGSecurity?.resetAuthUI();
     renderAuthMode();
     showView("view-auth");
   }
@@ -288,6 +292,14 @@
     else if (tab === "admin") window.ASGAdminPanel?.load();
   }
 
+  function completeLogin(user, publicBaseURL) {
+    state.needsSetup = false;
+    $("auth-password").value = "";
+    $("auth-invite-code").value = "";
+    window.ASGSecurity?.resetAuthUI();
+    applySession(user, publicBaseURL);
+  }
+
   async function handleAuthSubmit(e) {
     e.preventDefault();
     hideError("auth-error");
@@ -314,11 +326,13 @@
     try {
       const endpoint = isRegister ? "/api/auth/register" : "/api/auth/login";
       const data = await apiRequest("POST", endpoint, payload);
+      if (!isRegister && data.requires_2fa) {
+        $("auth-password").value = "";
+        window.ASGSecurity?.enter2FA(data);
+        return;
+      }
       const wasSetup = state.needsSetup;
-      state.needsSetup = false;
-      $("auth-password").value = "";
-      $("auth-invite-code").value = "";
-      applySession(data.user, data.public_base_url);
+      completeLogin(data.user, data.public_base_url);
       if (isRegister) {
         showToast(wasSetup ? "管理员账号已初始化" : "注册成功，欢迎使用", "success");
       }
@@ -336,6 +350,7 @@
     state.keys = [];
     state.sandboxes = [];
     state.sandboxPolicy = null;
+    window.ASGSecurity?.reset();
     window.ASGEnvPanel?.reset();
     window.ASGFilesAgentsPanel?.reset();
     window.ASGAutomationsPanel?.reset();
@@ -343,42 +358,6 @@
     window.ASGAdminPanel?.reset();
     await enterAuthView();
     showToast("已退出登录");
-  }
-
-  function clearPasswordInputs() {
-    ["pwd-current", "pwd-new", "pwd-confirm"].forEach((id) => { $(id).value = ""; });
-  }
-
-  function openPasswordModal() {
-    hideError("password-form-error");
-    clearPasswordInputs();
-    openModal("modal-password");
-    $("pwd-current").focus();
-  }
-
-  async function handlePasswordSubmit(e) {
-    e.preventDefault();
-    hideError("password-form-error");
-    const currentPassword = $("pwd-current").value;
-    const newPassword = $("pwd-new").value;
-    const confirmPassword = $("pwd-confirm").value;
-    if (!currentPassword || !newPassword) return showError("password-form-error", "请填写当前密码和新密码");
-    if (newPassword.length < 8) return showError("password-form-error", "新密码长度至少需要 8 位");
-    if (newPassword !== confirmPassword) return showError("password-form-error", "两次输入的新密码不一致");
-    if (newPassword === currentPassword) return showError("password-form-error", "新密码不能与当前密码相同");
-
-    const btn = $("btn-submit-password");
-    btn.disabled = true;
-    try {
-      await apiRequest("POST", "/api/auth/password", { current_password: currentPassword, new_password: newPassword });
-      clearPasswordInputs();
-      closeAllModals();
-      showToast("登录密码已更新", "success");
-    } catch (err) {
-      showError("password-form-error", err.message);
-    } finally {
-      btn.disabled = false;
-    }
   }
 
   // ===== 托管的原 API 与中转 API Key =====
@@ -719,8 +698,6 @@
     $("auth-tab-login").addEventListener("click", () => switchAuthMode("login"));
     $("auth-tab-register").addEventListener("click", () => switchAuthMode("register"));
     $("auth-form").addEventListener("submit", handleAuthSubmit);
-    $("btn-change-password").addEventListener("click", openPasswordModal);
-    $("form-password").addEventListener("submit", handlePasswordSubmit);
     $("btn-logout").addEventListener("click", handleLogout);
 
     document.querySelectorAll(".nav-tab").forEach((btn) => {
@@ -769,6 +746,7 @@
     showError,
     hideError,
     copyText,
+    completeLogin,
     getCurrentUser: () => state.user,
     updateCurrentUser,
   };

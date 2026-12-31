@@ -6,6 +6,7 @@
   <title>Sandbox Gateway · 控制台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='16' rx='3'/%3E%3Cpath d='m8 10 3 2-3 2'/%3E%3Cpath d='M13 14h3'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/security.css" />
 </head>
 <body>
   <!-- 初始会话探测加载态 -->
@@ -64,6 +65,14 @@
           <p id="auth-error" class="form-error hidden" role="alert"></p>
           <button type="submit" id="auth-submit" class="btn btn-primary btn-block">登录</button>
         </form>
+
+        <div id="auth-passkey-section" class="auth-passkey-section">
+          <div class="auth-divider"><span>或</span></div>
+          <button type="button" id="btn-passkey-login" class="btn btn-secondary btn-block">使用 Passkey 通行密钥登录</button>
+          <p id="auth-passkey-hint" class="field-hint auth-passkey-hint">可留空用户名直接一键识别，或填写用户名定向验证。</p>
+        </div>
+
+        <div id="auth-2fa-box" class="auth-2fa-box hidden"></div>
       </section>
     </div>
   </main>
@@ -102,7 +111,7 @@
             <span id="topbar-username" class="user-chip-name">-</span>
             <span id="topbar-quota" class="user-chip-meta">最多同时运行 - 个沙箱</span>
           </div>
-          <button type="button" id="btn-change-password" class="btn btn-ghost btn-sm">修改密码</button>
+          <button type="button" id="btn-change-password" class="btn btn-ghost btn-sm">账号安全</button>
           <button type="button" id="btn-logout" class="btn btn-ghost btn-sm">退出</button>
         </div>
       </div>
@@ -628,32 +637,17 @@
     </div>
   </div>
 
-  <!-- 模态框：修改登录密码 -->
-  <div id="modal-password" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-password-title">
-    <div class="modal-card">
+  <!-- 模态框：账号安全中心（2FA / TOTP / Passkey / 修改密码） -->
+  <div id="modal-security" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-security-title">
+    <div class="modal-card modal-card-xl modal-scrollable">
       <div class="modal-head">
-        <h3 id="modal-password-title">修改登录密码</h3>
+        <div>
+          <h3 id="modal-security-title">账号安全</h3>
+          <p class="field-hint">管理双因素认证 (2FA)、验证器、Passkey 通行密钥与登录密码。</p>
+        </div>
         <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
       </div>
-      <form id="form-password" class="form-stack">
-        <div class="field">
-          <label for="pwd-current">当前密码</label>
-          <input id="pwd-current" type="password" autocomplete="current-password" placeholder="请输入当前正在使用的密码" required />
-        </div>
-        <div class="field">
-          <label for="pwd-new">新密码</label>
-          <input id="pwd-new" type="password" autocomplete="new-password" minlength="8" maxlength="72" placeholder="至少 8 位" required />
-        </div>
-        <div class="field">
-          <label for="pwd-confirm">确认新密码</label>
-          <input id="pwd-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="72" placeholder="再次输入新密码" required />
-        </div>
-        <p id="password-form-error" class="form-error hidden" role="alert"></p>
-        <div class="modal-actions">
-          <button type="button" class="btn btn-ghost js-close-modal">取消</button>
-          <button type="submit" id="btn-submit-password" class="btn btn-primary">更新密码</button>
-        </div>
-      </form>
+      <div id="security-modal-body" class="security-stack"></div>
     </div>
   </div>
 
@@ -781,6 +775,7 @@
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/security.js"></script>
   <script src="/static/envs.js"></script>
   <script src="/static/files_agents.js"></script>
   <script src="/static/automations.js"></script>

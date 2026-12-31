@@ -199,6 +199,9 @@
       const roleTag = u.role === "admin"
         ? `<span class="badge badge-info">管理员</span>`
         : `<span class="badge badge-neutral">成员</span>`;
+      const twoFATag = u.two_factor_enabled
+        ? `<span class="badge badge-accent">已开启 2FA</span>`
+        : "";
       const isSelf = me && u.id === me.id;
       const sourceHTML = u.role === "admin" && !u.invite_code
         ? `<span>来源：初始创建</span>`
@@ -209,6 +212,9 @@
       const resetPwdBtn = isSelf
         ? ""
         : `<button type="button" class="btn btn-secondary btn-sm js-reset-user-pwd" data-id="${u.id}">重置密码</button>`;
+      const reset2FABtn = !isSelf && u.two_factor_enabled
+        ? `<button type="button" class="btn btn-secondary btn-sm js-reset-user-2fa" data-id="${u.id}">重置 2FA</button>`
+        : "";
       let statusBtn = "";
       if (u.status === "active") {
         statusBtn = isSelf
@@ -224,6 +230,7 @@
             <div class="row-title-line">
               <span class="row-title mono">${c.escapeHTML(u.username)}</span>
               ${roleTag}
+              ${twoFATag}
               <span class="badge ${st.cls}"><span class="dot"></span>${c.escapeHTML(st.label)}</span>
             </div>
             <div class="row-meta">
@@ -239,6 +246,7 @@
             </label>
             <button type="button" class="btn btn-secondary btn-sm js-save-quota" data-id="${u.id}">保存</button>
             ${resetPwdBtn}
+            ${reset2FABtn}
             ${statusBtn}
           </div>
         </div>`;
@@ -277,6 +285,24 @@
         $("reset-pwd-new").value = "";
         c.openModal("modal-admin-reset-pwd");
         $("reset-pwd-new").focus();
+      });
+    });
+
+    container.querySelectorAll(".js-reset-user-2fa").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = Number(btn.dataset.id);
+        const target = users.find((u) => u.id === id);
+        if (!target) return;
+        c.openConfirm({
+          title: "重置双因素认证 (2FA)",
+          desc: `确定重置账号「${target.username}」的双因素认证？该账号绑定的 TOTP、Passkey 与恢复码将被清空并关闭 2FA，方便丢失设备的成员重新登录。`,
+          okText: "确认重置",
+          onConfirm: async () => {
+            await c.apiRequest("POST", `/api/admin/users/${target.id}/reset-2fa`, {});
+            c.showToast(`已重置账号 ${target.username} 的双因素认证`, "success");
+            await loadUsers();
+          },
+        });
       });
     });
 

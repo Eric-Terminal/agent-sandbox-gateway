@@ -23,6 +23,7 @@ type mockRepo struct {
 	nextChanID           int64
 	nextKeyID            int64
 	nextEnvID            int64
+	nextPasskeyID        int64
 	forceBootstrapClosed bool
 	users                map[int64]*model.User
 	invites              map[int64]*model.InviteCode
@@ -35,6 +36,9 @@ type mockRepo struct {
 	sandboxes            map[string]*model.SandboxInfo
 	automations          map[string]*model.AgentAutomation
 	invocations          map[string][]*model.AutomationInvocation
+	totps                map[int64]*model.UserTOTP
+	passkeys             map[int64]*model.UserPasskey
+	recoveryCodes        map[int64]map[string]bool // userID -> codeHash -> used
 }
 
 type mockSession struct {
@@ -47,9 +51,10 @@ func newMockRepo() *mockRepo {
 		nextUserID:   1,
 		nextInviteID: 1,
 		nextChanID:   1,
-		nextKeyID:    1,
-		nextEnvID:    1,
-		users:        make(map[int64]*model.User),
+		nextKeyID:     1,
+		nextEnvID:     1,
+		nextPasskeyID: 1,
+		users:         make(map[int64]*model.User),
 		invites:      make(map[int64]*model.InviteCode),
 		sessions:     make(map[string]mockSession),
 		channels:     make(map[int64]*model.UpstreamChannel),
@@ -58,8 +63,11 @@ func newMockRepo() *mockRepo {
 		skills:       make(map[string]*model.Skill),
 		agents:       make(map[string]*model.AgentProfile),
 		sandboxes:    make(map[string]*model.SandboxInfo),
-		automations:  make(map[string]*model.AgentAutomation),
-		invocations:  make(map[string][]*model.AutomationInvocation),
+		automations:   make(map[string]*model.AgentAutomation),
+		invocations:   make(map[string][]*model.AutomationInvocation),
+		totps:         make(map[int64]*model.UserTOTP),
+		passkeys:      make(map[int64]*model.UserPasskey),
+		recoveryCodes: make(map[int64]map[string]bool),
 	}
 }
 

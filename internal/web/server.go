@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/authn"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/config"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/crypto"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
@@ -44,6 +45,7 @@ type ConsoleServer struct {
 	vault             *crypto.Vault
 	netRouter         netguard.Router
 	limiter           *ipRateLimiter
+	challenges        *authn.ChallengeStore
 	telemetry         atomic.Pointer[telemetry.Collector]
 	automationTrigger func(ctx context.Context, userID int64, automationID string) (*model.AutomationInvocation, error)
 }
@@ -68,12 +70,13 @@ func NewConsoleServer(
 ) *ConsoleServer {
 	// 对登录与注册接口按客户端 IP 实施防暴力破解限流：每 5 秒补充 1 次，允许短时突发 8 次。
 	return &ConsoleServer{
-		cfg:       cfg,
-		repo:      repo,
-		sbx:       sbx,
-		vault:     vault,
-		netRouter: netRouter,
-		limiter:   newIPRateLimiter(rate.Every(5*time.Second), 8),
+		cfg:        cfg,
+		repo:       repo,
+		sbx:        sbx,
+		vault:      vault,
+		netRouter:  netRouter,
+		limiter:    newIPRateLimiter(rate.Every(5*time.Second), 8),
+		challenges: authn.NewChallengeStore(5 * time.Minute),
 	}
 }
 
@@ -85,9 +88,24 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/auth/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("POST /api/auth/register", s.withCSRF(s.withAuthRateLimit(s.handleRegister)))
 	mux.HandleFunc("POST /api/auth/login", s.withCSRF(s.withAuthRateLimit(s.handleLogin)))
+	mux.HandleFunc("POST /api/auth/login/2fa", s.withCSRF(s.withAuthRateLimit(s.handleLogin2FA)))
+	mux.HandleFunc("POST /api/auth/passkey/login/begin", s.withCSRF(s.withAuthRateLimit(s.handlePasskeyLoginBegin)))
+	mux.HandleFunc("POST /api/auth/passkey/login/finish", s.withCSRF(s.withAuthRateLimit(s.handlePasskeyLoginFinish)))
 	mux.HandleFunc("POST /api/auth/logout", s.withCSRF(s.handleLogout))
 	mux.HandleFunc("POST /api/auth/password", s.withCSRF(s.withAuthenticated(s.handleChangePassword)))
 	mux.HandleFunc("GET /api/auth/me", s.withAuthenticated(s.handleMe))
+
+	// 账号安全管理接口（TOTP / WebAuthn Passkey / 2FA / 恢复码）
+	mux.HandleFunc("GET /api/auth/security", s.withAuthenticated(s.handleGetSecurity))
+	mux.HandleFunc("POST /api/auth/totp/setup", s.withCSRF(s.withAuthenticated(s.handleTOTPSetup)))
+	mux.HandleFunc("POST /api/auth/totp/verify", s.withCSRF(s.withAuthenticated(s.handleTOTPVerify)))
+	mux.HandleFunc("DELETE /api/auth/totp", s.withCSRF(s.withAuthenticated(s.handleTOTPDelete)))
+	mux.HandleFunc("POST /api/auth/passkeys/register/begin", s.withCSRF(s.withAuthenticated(s.handlePasskeyRegisterBegin)))
+	mux.HandleFunc("POST /api/auth/passkeys/register/finish", s.withCSRF(s.withAuthenticated(s.handlePasskeyRegisterFinish)))
+	mux.HandleFunc("PATCH /api/auth/passkeys/{id}", s.withCSRF(s.withAuthenticated(s.handlePasskeyRename)))
+	mux.HandleFunc("DELETE /api/auth/passkeys/{id}", s.withCSRF(s.withAuthenticated(s.handlePasskeyDelete)))
+	mux.HandleFunc("POST /api/auth/2fa", s.withCSRF(s.withAuthenticated(s.handleToggle2FA)))
+	mux.HandleFunc("POST /api/auth/2fa/recovery-codes", s.withCSRF(s.withAuthenticated(s.handleRegenerateRecoveryCodes)))
 
 	// 已激活用户工作台接口
 	mux.HandleFunc("GET /api/channels", s.withActiveUser(s.handleListChannels))
@@ -139,6 +157,7 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/users", s.withAdmin(s.handleAdminListUsers))
 	mux.HandleFunc("PATCH /api/admin/users/{id}", s.withCSRF(s.withAdmin(s.handleAdminUpdateUser)))
 	mux.HandleFunc("POST /api/admin/users/{id}/password", s.withCSRF(s.withAdmin(s.handleAdminResetUserPassword)))
+	mux.HandleFunc("POST /api/admin/users/{id}/reset-2fa", s.withCSRF(s.withAdmin(s.handleAdminResetUser2FA)))
 
 	// 嵌入式前端静态资源
 	s.registerStaticRoutes(mux)

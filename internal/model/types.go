@@ -21,7 +21,7 @@ const (
 	StatusDisabled UserStatus = "disabled"
 )
 
-// User 表示注册账号及其状态、来源激活码与并发沙箱配额。
+// User 表示注册账号及其状态、来源激活码、双因素认证开关与并发沙箱配额。
 type User struct {
 	ID                     int64      `json:"id"`
 	Username               string     `json:"username"`
@@ -29,9 +29,35 @@ type User struct {
 	Role                   UserRole   `json:"role"`
 	Status                 UserStatus `json:"status"`
 	InviteCode             string     `json:"invite_code,omitempty"`
+	TwoFactorEnabled       bool       `json:"two_factor_enabled"`
 	MaxConcurrentSandboxes int        `json:"max_concurrent_sandboxes"`
 	CreatedAt              time.Time  `json:"created_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
+}
+
+// UserTOTP 保存用户绑定的 TOTP 验证器加密种子（AES-256-GCM 密文存储）与已核销时间步（防重放）。
+type UserTOTP struct {
+	UserID          int64     `json:"user_id"`
+	EncryptedSecret string    `json:"-"`
+	Verified        bool      `json:"verified"`
+	LastUsedStep    int64     `json:"-"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// UserPasskey 表示用户绑定的单把 WebAuthn Passkey / FIDO2 安全密钥公立凭证。
+type UserPasskey struct {
+	ID           int64      `json:"id"`
+	UserID       int64      `json:"user_id"`
+	Name         string     `json:"name"`
+	CredentialID string     `json:"credential_id"`
+	PublicKeyDER string     `json:"-"`
+	Algorithm    int        `json:"algorithm"`
+	SignCount    uint32     `json:"sign_count"`
+	AAGUID       string     `json:"aaguid,omitempty"`
+	Transports   []string   `json:"transports,omitempty"`
+	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
 }
 
 // InviteCode 表示管理员签发的注册激活码（支持限次核销、过期时间与预设并发沙箱配额）。

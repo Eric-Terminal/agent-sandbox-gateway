@@ -76,7 +76,9 @@ func computeEmbeddedAssetHash(subFS fs.FS) string {
 func injectAssetVersion(indexHTML []byte, version string) []byte {
 	targets := []string{
 		"/static/style.css",
+		"/static/security.css",
 		"/static/app.js",
+		"/static/security.js",
 		"/static/envs.js",
 		"/static/files_agents.js",
 		"/static/automations.js",

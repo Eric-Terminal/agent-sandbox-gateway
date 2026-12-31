@@ -88,10 +88,45 @@ func (s *SQLiteStore) migrate() error {
 			role TEXT NOT NULL,
 			status TEXT NOT NULL,
 			invite_code TEXT NOT NULL DEFAULT '',
+			two_factor_enabled INTEGER NOT NULL DEFAULT 0,
 			max_concurrent_sandboxes INTEGER NOT NULL,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS user_totp (
+			user_id INTEGER PRIMARY KEY,
+			encrypted_secret TEXT NOT NULL,
+			verified INTEGER NOT NULL DEFAULT 0,
+			last_used_step INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		);`,
+		`CREATE TABLE IF NOT EXISTS user_passkeys (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			credential_id TEXT NOT NULL UNIQUE,
+			public_key_der TEXT NOT NULL,
+			algorithm INTEGER NOT NULL,
+			sign_count INTEGER NOT NULL DEFAULT 0,
+			aaguid TEXT NOT NULL DEFAULT '',
+			transports_json TEXT NOT NULL DEFAULT '[]',
+			last_used_at INTEGER,
+			created_at INTEGER NOT NULL,
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_user_passkeys_user_id ON user_passkeys(user_id);`,
+		`CREATE TABLE IF NOT EXISTS user_recovery_codes (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL,
+			code_hash TEXT NOT NULL,
+			used_at INTEGER,
+			created_at INTEGER NOT NULL,
+			UNIQUE(user_id, code_hash),
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_user_recovery_codes_user_id ON user_recovery_codes(user_id);`,
 		`CREATE TABLE IF NOT EXISTS invite_codes (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			code TEXT NOT NULL UNIQUE,
@@ -332,6 +367,7 @@ func (s *SQLiteStore) migrate() error {
 		col    string
 		colDef string
 	}{
+		{"users", "two_factor_enabled", "INTEGER NOT NULL DEFAULT 0"},
 		{"gateway_keys", "agent_id", "TEXT NOT NULL DEFAULT ''"},
 		{"response_records", "status", "TEXT NOT NULL DEFAULT 'completed'"},
 		{"response_records", "error_text", "TEXT NOT NULL DEFAULT ''"},

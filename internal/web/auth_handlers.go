@@ -167,6 +167,52 @@ func (s *ConsoleServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if user.TwoFactorEnabled {
+		methods := make([]string, 0, 3)
+
+		passkeys, err := s.repo.ListUserPasskeys(r.Context(), user.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "查询账号通行密钥失败")
+			return
+		}
+		if len(passkeys) > 0 {
+			methods = append(methods, "passkey")
+		}
+
+		totpRec, err := s.repo.GetUserTOTP(r.Context(), user.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusInternalServerError, "查询账号 TOTP 状态失败")
+			return
+		}
+		if err == nil && totpRec != nil && totpRec.Verified {
+			methods = append(methods, "totp")
+		}
+
+		remCodes, err := s.repo.CountUnusedRecoveryCodes(r.Context(), user.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "查询应急恢复码状态失败")
+			return
+		}
+		if remCodes > 0 {
+			methods = append(methods, "recovery_code")
+		}
+
+		if len(methods) > 0 {
+			token, err := s.challenges.IssuePending2FA(user.ID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "创建两步验证会话失败")
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"requires_2fa":     true,
+				"two_factor_token": token,
+				"methods":          methods,
+				"username":         user.Username,
+			})
+			return
+		}
+	}
+
 	if err := s.createSessionAndSetCookie(w, r, user.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, "建立登录会话失败")
 		return

@@ -308,3 +308,30 @@ func (s *ConsoleServer) handleAdminResetUserPassword(w http.ResponseWriter, r *h
 
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
+
+func (s *ConsoleServer) handleAdminResetUser2FA(w http.ResponseWriter, r *http.Request) {
+	adminUser := currentUser(r.Context())
+	targetID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if targetID == adminUser.ID {
+		writeError(w, http.StatusBadRequest, "管理当前管理员自身的双因素认证请使用右上角「账号安全」")
+		return
+	}
+
+	if err := s.repo.ResetUserMFA(r.Context(), targetID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "目标用户不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "重置用户双因素认证失败")
+		return
+	}
+
+	// 应急清除 MFA 后同步撤销对方全部旧会话，确保对方以最新安全状态重新登录。
+	_ = s.repo.DeleteUserWebSessions(r.Context(), targetID)
+
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
