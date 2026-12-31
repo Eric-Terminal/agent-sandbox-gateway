@@ -104,7 +104,7 @@ install_docker() {
     install -m 0755 -d /etc/apt/keyrings
     local docker_base="https://download.docker.com/linux/${OS_ID}"
     if [[ "${USE_CN_MIRROR}" == "true" || "${USE_CN_MIRROR}" == "1" ]]; then
-        docker_base="https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/${OS_ID}"
+        docker_base="https://mirrors.aliyun.com/docker-ce/linux/${OS_ID}"
     fi
 
     curl -fsSL "${docker_base}/gpg" | gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg
@@ -138,15 +138,15 @@ install_gvisor() {
         curl_proxy_args=(-x "${BOOTSTRAP_PROXY}")
     fi
 
-    curl -fsSL "${curl_proxy_args[@]}" "${gvisor_url}/runsc" -o "${tmp_dir}/runsc"
-    curl -fsSL "${curl_proxy_args[@]}" "${gvisor_url}/runsc.sha512" -o "${tmp_dir}/runsc.sha512"
-    curl -fsSL "${curl_proxy_args[@]}" "${gvisor_url}/containerd-shim-runsc-v1" -o "${tmp_dir}/containerd-shim-runsc-v1"
-    curl -fsSL "${curl_proxy_args[@]}" "${gvisor_url}/containerd-shim-runsc-v1.sha512" -o "${tmp_dir}/containerd-shim-runsc-v1.sha512"
+    curl -fsSL "${curl_proxy_args[@]}" "${gvisor_url}/gvisor.tar.zstd" -o "${tmp_dir}/gvisor.tar.zstd"
+    curl -fsSL "${curl_proxy_args[@]}" "${gvisor_url}/gvisor.tar.zstd.sha512" -o "${tmp_dir}/gvisor.tar.zstd.sha512"
 
     (
         cd "${tmp_dir}"
-        sha512sum -c runsc.sha512 -c containerd-shim-runsc-v1.sha512
+        sha512sum -c gvisor.tar.zstd.sha512
+        tar --zstd -xf gvisor.tar.zstd
     )
+    chmod 0755 "${tmp_dir}/runsc" "${tmp_dir}/containerd-shim-runsc-v1"
     install -m 0755 "${tmp_dir}/runsc" /usr/local/bin/runsc
     install -m 0755 "${tmp_dir}/containerd-shim-runsc-v1" /usr/local/bin/containerd-shim-runsc-v1
 }
@@ -204,7 +204,7 @@ build_sandbox_image() {
 [Service]
 Environment="HTTP_PROXY=${BOOTSTRAP_PROXY}"
 Environment="HTTPS_PROXY=${BOOTSTRAP_PROXY}"
-Environment="NO_PROXY=localhost,127.0.0.1,tsinghua.edu.cn,huaweicloud.com,aliyun.com,aliyuncs.com,npmmirror.com"
+Environment="NO_PROXY=localhost,127.0.0.1,ustc.edu.cn,tsinghua.edu.cn,huaweicloud.com,aliyun.com,aliyuncs.com,npmmirror.com"
 EOF
         systemctl daemon-reload
         systemctl restart docker
