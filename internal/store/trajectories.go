@@ -252,24 +252,31 @@ func (s *SQLiteStore) SaveResponseRecord(ctx context.Context, rec *model.Respons
 		respBytes = []byte("{}")
 	}
 
+	status := strings.TrimSpace(rec.Status)
+	if status == "" {
+		status = "completed"
+	}
+
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO response_records (
 			response_id, previous_response_id, user_id, channel_id, sandbox_id,
-			model, history_messages_json, response_json, created_at
+			model, status, error_text, history_messages_json, response_json, created_at
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(response_id) DO UPDATE SET
 			previous_response_id = excluded.previous_response_id,
 			user_id = excluded.user_id,
 			channel_id = excluded.channel_id,
 			sandbox_id = excluded.sandbox_id,
 			model = excluded.model,
+			status = excluded.status,
+			error_text = excluded.error_text,
 			history_messages_json = excluded.history_messages_json,
 			response_json = excluded.response_json,
 			created_at = excluded.created_at
 	`,
 		rec.ResponseID, rec.PreviousResponseID, rec.UserID, rec.ChannelID, rec.SandboxID,
-		rec.Model, string(historyJSON), respBytes, timeToUnixNano(createdAt),
+		rec.Model, status, rec.ErrorText, string(historyJSON), respBytes, timeToUnixNano(createdAt),
 	)
 	if err != nil {
 		return fmt.Errorf("保存 Responses 状态记录失败: %w", err)
@@ -286,18 +293,21 @@ func (s *SQLiteStore) GetResponseRecord(ctx context.Context, userID int64, respo
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
 			response_id, previous_response_id, user_id, channel_id, sandbox_id,
-			model, history_messages_json, response_json, created_at
+			model, status, error_text, history_messages_json, response_json, created_at
 		FROM response_records
 		WHERE response_id = ? AND user_id = ?
 	`, responseID, userID).Scan(
 		&rec.ResponseID, &rec.PreviousResponseID, &rec.UserID, &rec.ChannelID, &rec.SandboxID,
-		&rec.Model, &historyJSON, &rec.ResponseJSON, &createdNS,
+		&rec.Model, &rec.Status, &rec.ErrorText, &historyJSON, &rec.ResponseJSON, &createdNS,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("查询 Responses 状态记录失败: %w", err)
+	}
+	if strings.TrimSpace(rec.Status) == "" {
+		rec.Status = "completed"
 	}
 	if err := json.Unmarshal([]byte(historyJSON), &rec.HistoryMessages); err != nil {
 		return nil, fmt.Errorf("反序列化 Responses 历史消息失败: %w", err)
@@ -353,6 +363,10 @@ func (s *SQLiteStore) PruneExpiredData(ctx context.Context, now, trajectoryCutof
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM response_records WHERE created_at < ?`, cutoffNS); err != nil {
 			return fmt.Errorf("清理陈旧 Responses 记录失败: %w", err)
+		}
+		// 跳过 running 中的异步会话，外键级联同步清理对应 agent_session_events。
+		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_sessions WHERE updated_at < ? AND status != ?`, cutoffNS, string(model.SessionRunning)); err != nil {
+			return fmt.Errorf("清理陈旧异步会话失败: %w", err)
 		}
 	}
 

@@ -131,6 +131,7 @@ func (s *SQLiteStore) migrate() error {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			user_id INTEGER NOT NULL,
 			channel_id INTEGER NOT NULL,
+			agent_id TEXT NOT NULL DEFAULT '',
 			name TEXT NOT NULL,
 			key_prefix TEXT NOT NULL,
 			key_hash TEXT NOT NULL UNIQUE,
@@ -191,17 +192,140 @@ func (s *SQLiteStore) migrate() error {
 			channel_id INTEGER NOT NULL,
 			sandbox_id TEXT NOT NULL,
 			model TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'completed',
+			error_text TEXT NOT NULL DEFAULT '',
 			history_messages_json TEXT NOT NULL,
 			response_json BLOB NOT NULL,
 			created_at INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_response_records_user_id ON response_records(user_id);`,
+
+		`CREATE TABLE IF NOT EXISTS user_files (
+			id TEXT PRIMARY KEY,
+			user_id INTEGER NOT NULL,
+			filename TEXT NOT NULL,
+			purpose TEXT NOT NULL,
+			bytes INTEGER NOT NULL,
+			storage_path TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_user_files_user_id ON user_files(user_id);`,
+
+		`CREATE TABLE IF NOT EXISTS skills (
+			id TEXT PRIMARY KEY,
+			user_id INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL,
+			content TEXT NOT NULL,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			UNIQUE(user_id, name),
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_skills_user_id ON skills(user_id);`,
+
+		`CREATE TABLE IF NOT EXISTS agent_profiles (
+			id TEXT PRIMARY KEY,
+			user_id INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			instructions TEXT NOT NULL DEFAULT '',
+			skill_ids_json TEXT NOT NULL DEFAULT '[]',
+			encrypted_env_json TEXT NOT NULL DEFAULT '',
+			env_keys_json TEXT NOT NULL DEFAULT '[]',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_agent_profiles_user_id ON agent_profiles(user_id);`,
+
+		`CREATE TABLE IF NOT EXISTS agent_sessions (
+			id TEXT PRIMARY KEY,
+			user_id INTEGER NOT NULL,
+			channel_id INTEGER NOT NULL,
+			agent_id TEXT NOT NULL DEFAULT '',
+			sandbox_id TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			instructions TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL,
+			messages_json TEXT NOT NULL DEFAULT '[]',
+			last_seq INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_agent_sessions_user_id ON agent_sessions(user_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_agent_sessions_updated_at ON agent_sessions(updated_at);`,
+
+		`CREATE TABLE IF NOT EXISTS agent_session_events (
+			session_id TEXT NOT NULL,
+			seq INTEGER NOT NULL,
+			turn_id TEXT NOT NULL DEFAULT '',
+			event_type TEXT NOT NULL,
+			payload_json TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			PRIMARY KEY (session_id, seq),
+			FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
+		);`,
 	}
 
 	for _, ddl := range schema {
 		if _, err := s.db.Exec(ddl); err != nil {
 			return fmt.Errorf("初始化数据库表结构失败: %w", err)
 		}
+	}
+
+	// 对旧版 SQLite 数据库幂等补齐新增列，确保热重启无缝升级。
+	migrations := []struct {
+		table  string
+		col    string
+		colDef string
+	}{
+		{"gateway_keys", "agent_id", "TEXT NOT NULL DEFAULT ''"},
+		{"response_records", "status", "TEXT NOT NULL DEFAULT 'completed'"},
+		{"response_records", "error_text", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, m := range migrations {
+		if err := s.ensureColumnExists(m.table, m.col, m.colDef); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureColumnExists 幂等检查并补齐已有数据表的缺失列，避免旧库热重启升级失败。
+func (s *SQLiteStore) ensureColumnExists(table, col, colDef string) error {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s);", table))
+	if err != nil {
+		return fmt.Errorf("检查数据表 %s 列结构失败: %w", table, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctype string
+			notNull    int
+			dfltValue  sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dfltValue, &pk); err != nil {
+			return fmt.Errorf("读取数据表 %s 列结构失败: %w", table, err)
+		}
+		if strings.EqualFold(name, col) {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("遍历数据表 %s 列结构失败: %w", table, err)
+	}
+
+	if _, err := s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s;", table, col, colDef)); err != nil {
+		return fmt.Errorf("为数据表 %s 补齐列 %s 失败: %w", table, col, err)
 	}
 	return nil
 }

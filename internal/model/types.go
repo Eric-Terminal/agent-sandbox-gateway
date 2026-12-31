@@ -60,12 +60,14 @@ type UpstreamChannel struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
-// GatewayKey 表示网关签发给客户端填写的 ek_ 凭证（仅存 SHA-256 哈希，不存明文）。
+// GatewayKey 表示网关签发给客户端填写的 ek_ 凭证（仅存 SHA-256 哈希，不存明文，可选绑定默认 Agent 蓝图）。
 type GatewayKey struct {
 	ID          int64      `json:"id"`
 	UserID      int64      `json:"user_id"`
 	ChannelID   int64      `json:"channel_id"`
 	ChannelName string     `json:"channel_name,omitempty"`
+	AgentID     string     `json:"agent_id,omitempty"`
+	AgentName   string     `json:"agent_name,omitempty"`
 	Name        string     `json:"name"`
 	KeyPrefix   string     `json:"key_prefix"`
 	KeyHash     string     `json:"-"`
@@ -90,6 +92,7 @@ type ResolvedAuth struct {
 	User                User
 	Channel             UpstreamChannel
 	GatewayKeyID        int64
+	DefaultAgentID      string
 	PlainUpstreamAPIKey string
 }
 
@@ -158,7 +161,7 @@ type TurnTrajectory struct {
 	CreatedAt        time.Time     `json:"created_at"`
 }
 
-// ResponseRecord 保存 /v1/responses 协议的有状态响应链，支持 previous_response_id 跨轮续接。
+// ResponseRecord 保存 /v1/responses 协议的有状态响应链，支持 previous_response_id 跨轮续接与 background 异步执行。
 type ResponseRecord struct {
 	ResponseID         string        `json:"response_id"`
 	PreviousResponseID string        `json:"previous_response_id,omitempty"`
@@ -166,7 +169,92 @@ type ResponseRecord struct {
 	ChannelID          int64         `json:"channel_id"`
 	SandboxID          string        `json:"sandbox_id"`
 	Model              string        `json:"model"`
+	Status             string        `json:"status,omitempty"`
+	ErrorText          string        `json:"error_text,omitempty"`
 	HistoryMessages    []ChatMessage `json:"history_messages"`
 	ResponseJSON       []byte        `json:"response_json"`
 	CreatedAt          time.Time     `json:"created_at"`
+}
+
+// UserFile 表示通过 /v1/files 上传暂存的用户文件元数据，可挂载或拷贝至任意沙箱工作区。
+type UserFile struct {
+	ID          string    `json:"id"`
+	UserID      int64     `json:"user_id"`
+	Filename    string    `json:"filename"`
+	Purpose     string    `json:"purpose"`
+	Bytes       int64     `json:"bytes"`
+	StoragePath string    `json:"-"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// ContainerFileEntry 表示沙箱 /workspace 内的文件或子目录元数据。
+type ContainerFileEntry struct {
+	Path       string    `json:"path"`
+	Size       int64     `json:"size"`
+	IsDir      bool      `json:"is_dir"`
+	ModifiedAt time.Time `json:"modified_at"`
+}
+
+// Skill 表示可挂载进沙箱供模型按需读取的模块化 SKILL.md 技能包。
+type Skill struct {
+	ID          string    `json:"id"`
+	UserID      int64     `json:"user_id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Content     string    `json:"content"`
+	Enabled     bool      `json:"enabled"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// AgentProfile 表示可复用的 Agent 预设蓝图（指令、模型、关联技能包与加密环境变量）。
+type AgentProfile struct {
+	ID               string    `json:"id"`
+	UserID           int64     `json:"user_id"`
+	Name             string    `json:"name"`
+	Description      string    `json:"description"`
+	Model            string    `json:"model"`
+	Instructions     string    `json:"instructions"`
+	SkillIDs         []string  `json:"skill_ids"`
+	EncryptedEnvJSON string    `json:"-"`
+	EnvKeys          []string  `json:"env_keys"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+type AgentSessionStatus string
+
+const (
+	SessionIdle      AgentSessionStatus = "idle"
+	SessionRunning   AgentSessionStatus = "running"
+	SessionCompleted AgentSessionStatus = "completed"
+	SessionFailed    AgentSessionStatus = "failed"
+	SessionCancelled AgentSessionStatus = "cancelled"
+)
+
+// AgentSession 表示 /v1/agents/sessions 的持久化有状态异步会话。
+type AgentSession struct {
+	ID           string             `json:"id"`
+	UserID       int64              `json:"user_id"`
+	ChannelID    int64              `json:"channel_id"`
+	AgentID      string             `json:"agent_id,omitempty"`
+	SandboxID    string             `json:"sandbox_id,omitempty"`
+	Model        string             `json:"model"`
+	Instructions string             `json:"instructions,omitempty"`
+	Title        string             `json:"title,omitempty"`
+	Status       AgentSessionStatus `json:"status"`
+	Messages     []ChatMessage      `json:"messages,omitempty"`
+	LastSeq      int64              `json:"last_seq"`
+	CreatedAt    time.Time          `json:"created_at"`
+	UpdatedAt    time.Time          `json:"updated_at"`
+}
+
+// AgentSessionEvent 表示会话后台执行期间产生的带单调递增序号 seq 的持久化事件（支持断线游标续传）。
+type AgentSessionEvent struct {
+	SessionID string          `json:"session_id"`
+	Seq       int64           `json:"seq"`
+	TurnID    string          `json:"turn_id,omitempty"`
+	Type      string          `json:"type"`
+	Payload   json.RawMessage `json:"payload"`
+	CreatedAt time.Time       `json:"created_at"`
 }

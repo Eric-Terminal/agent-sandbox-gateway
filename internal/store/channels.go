@@ -145,12 +145,23 @@ func (s *SQLiteStore) CreateGatewayKey(ctx context.Context, key *model.GatewayKe
 		return nil, fmt.Errorf("校验上游渠道归属失败: %w", err)
 	}
 
+	var agentName string
+	if key.AgentID != "" {
+		// 若关联了用户自身的 Agent 蓝图则顺带回填名称，便于响应直接展示。
+		err = s.db.QueryRowContext(ctx, `
+			SELECT name FROM agent_profiles WHERE id = ? AND user_id = ?
+		`, key.AgentID, key.UserID).Scan(&agentName)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("查询关联 Agent 蓝图失败: %w", err)
+		}
+	}
+
 	now := time.Now().UTC()
 	nowNS := timeToUnixNano(now)
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO gateway_keys (user_id, channel_id, name, key_prefix, key_hash, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, key.UserID, key.ChannelID, key.Name, key.KeyPrefix, key.KeyHash, nowNS)
+		INSERT INTO gateway_keys (user_id, channel_id, agent_id, name, key_prefix, key_hash, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, key.UserID, key.ChannelID, key.AgentID, key.Name, key.KeyPrefix, key.KeyHash, nowNS)
 	if err != nil {
 		if isUniqueConstraintErr(err) {
 			return nil, ErrAlreadyExists
@@ -169,17 +180,41 @@ func (s *SQLiteStore) CreateGatewayKey(ctx context.Context, key *model.GatewayKe
 	out := *key
 	out.ID = id
 	out.ChannelName = channelName
+	out.AgentName = agentName
 	out.CreatedAt = now
 	return &out, nil
+}
+
+func (s *SQLiteStore) GetGatewayKeyByID(ctx context.Context, userID, keyID int64) (*model.GatewayKey, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT
+			gk.id, gk.user_id, gk.channel_id, COALESCE(uc.name, ''),
+			gk.agent_id, COALESCE(ap.name, ''),
+			gk.name, gk.key_prefix, gk.key_hash, gk.last_used_at, gk.created_at
+		FROM gateway_keys gk
+		LEFT JOIN upstream_channels uc ON uc.id = gk.channel_id
+		LEFT JOIN agent_profiles ap ON ap.id = gk.agent_id AND ap.user_id = gk.user_id
+		WHERE gk.id = ? AND gk.user_id = ?
+	`, keyID, userID)
+	gk, err := scanGatewayKey(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("查询网关密钥失败: %w", err)
+	}
+	return gk, nil
 }
 
 func (s *SQLiteStore) ListGatewayKeys(ctx context.Context, userID int64) ([]model.GatewayKey, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT
 			gk.id, gk.user_id, gk.channel_id, COALESCE(uc.name, ''),
+			gk.agent_id, COALESCE(ap.name, ''),
 			gk.name, gk.key_prefix, gk.key_hash, gk.last_used_at, gk.created_at
 		FROM gateway_keys gk
 		LEFT JOIN upstream_channels uc ON uc.id = gk.channel_id
+		LEFT JOIN agent_profiles ap ON ap.id = gk.agent_id AND ap.user_id = gk.user_id
 		WHERE gk.user_id = ?
 		ORDER BY gk.id DESC
 	`, userID)
@@ -190,23 +225,11 @@ func (s *SQLiteStore) ListGatewayKeys(ctx context.Context, userID int64) ([]mode
 
 	keys := make([]model.GatewayKey, 0)
 	for rows.Next() {
-		var (
-			gk         model.GatewayKey
-			lastUsedNS sql.NullInt64
-			createdNS  int64
-		)
-		if err := rows.Scan(
-			&gk.ID, &gk.UserID, &gk.ChannelID, &gk.ChannelName,
-			&gk.Name, &gk.KeyPrefix, &gk.KeyHash, &lastUsedNS, &createdNS,
-		); err != nil {
+		gk, err := scanGatewayKey(rows)
+		if err != nil {
 			return nil, fmt.Errorf("读取网关密钥记录失败: %w", err)
 		}
-		if lastUsedNS.Valid {
-			t := unixNanoToTime(lastUsedNS.Int64)
-			gk.LastUsedAt = &t
-		}
-		gk.CreatedAt = unixNanoToTime(createdNS)
-		keys = append(keys, gk)
+		keys = append(keys, *gk)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("遍历网关密钥列表失败: %w", err)
@@ -298,4 +321,25 @@ func scanChannel(scanner rowScanner) (*model.UpstreamChannel, error) {
 	ch.CreatedAt = unixNanoToTime(createdNS)
 	ch.UpdatedAt = unixNanoToTime(updatedNS)
 	return &ch, nil
+}
+
+func scanGatewayKey(scanner rowScanner) (*model.GatewayKey, error) {
+	var (
+		gk         model.GatewayKey
+		lastUsedNS sql.NullInt64
+		createdNS  int64
+	)
+	if err := scanner.Scan(
+		&gk.ID, &gk.UserID, &gk.ChannelID, &gk.ChannelName,
+		&gk.AgentID, &gk.AgentName,
+		&gk.Name, &gk.KeyPrefix, &gk.KeyHash, &lastUsedNS, &createdNS,
+	); err != nil {
+		return nil, err
+	}
+	if lastUsedNS.Valid {
+		t := unixNanoToTime(lastUsedNS.Int64)
+		gk.LastUsedAt = &t
+	}
+	gk.CreatedAt = unixNanoToTime(createdNS)
+	return &gk, nil
 }

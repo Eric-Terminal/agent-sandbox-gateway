@@ -52,6 +52,7 @@ type Repository interface {
 
 	// 网关专属 API Key 管理
 	CreateGatewayKey(ctx context.Context, key *model.GatewayKey) (*model.GatewayKey, error)
+	GetGatewayKeyByID(ctx context.Context, userID, keyID int64) (*model.GatewayKey, error)
 	ListGatewayKeys(ctx context.Context, userID int64) ([]model.GatewayKey, error)
 	DeleteGatewayKey(ctx context.Context, userID, keyID int64) error
 	// LookupGatewayKey 通过 ek_ Key 的 SHA-256 哈希一次性联表查出所属 User 与 UpstreamChannel，并异步/顺带刷新 last_used_at。
@@ -61,6 +62,35 @@ type Repository interface {
 	UpsertUserSandboxEnv(ctx context.Context, env *model.SandboxEnvVar) (*model.SandboxEnvVar, error)
 	ListUserSandboxEnvs(ctx context.Context, userID int64) ([]model.SandboxEnvVar, error)
 	DeleteUserSandboxEnv(ctx context.Context, userID, envID int64) error
+
+	// 用户上传文件库管理 (/v1/files)
+	CreateUserFile(ctx context.Context, f *model.UserFile) (*model.UserFile, error)
+	GetUserFile(ctx context.Context, userID int64, fileID string) (*model.UserFile, error)
+	ListUserFiles(ctx context.Context, userID int64) ([]model.UserFile, error)
+	DeleteUserFile(ctx context.Context, userID int64, fileID string) (*model.UserFile, error)
+
+	// 模块化技能包管理 (/v1/skills)
+	CreateSkill(ctx context.Context, sk *model.Skill) (*model.Skill, error)
+	UpdateSkill(ctx context.Context, sk *model.Skill) (*model.Skill, error)
+	GetSkill(ctx context.Context, userID int64, skillID string) (*model.Skill, error)
+	ListSkills(ctx context.Context, userID int64) ([]model.Skill, error)
+	DeleteSkill(ctx context.Context, userID int64, skillID string) error
+
+	// Agent 预设蓝图管理 (/v1/agents)
+	CreateAgentProfile(ctx context.Context, ag *model.AgentProfile) (*model.AgentProfile, error)
+	UpdateAgentProfile(ctx context.Context, ag *model.AgentProfile) (*model.AgentProfile, error)
+	GetAgentProfile(ctx context.Context, userID int64, agentID string) (*model.AgentProfile, error)
+	ListAgentProfiles(ctx context.Context, userID int64) ([]model.AgentProfile, error)
+	DeleteAgentProfile(ctx context.Context, userID int64, agentID string) error
+
+	// 异步有状态会话与事件流管理 (/v1/agents/sessions)
+	CreateAgentSession(ctx context.Context, sess *model.AgentSession) (*model.AgentSession, error)
+	GetAgentSession(ctx context.Context, userID int64, sessionID string) (*model.AgentSession, error)
+	ListAgentSessions(ctx context.Context, userID int64) ([]model.AgentSession, error)
+	UpdateAgentSession(ctx context.Context, sess *model.AgentSession) error
+	DeleteAgentSession(ctx context.Context, userID int64, sessionID string) error
+	AppendAgentSessionEvent(ctx context.Context, sessionID, turnID, eventType string, payload []byte) (*model.AgentSessionEvent, error)
+	ListAgentSessionEventsAfter(ctx context.Context, sessionID string, afterSeq int64, limit int) ([]model.AgentSessionEvent, error)
 
 	// 沙箱账本持久化
 	UpsertSandbox(ctx context.Context, info *model.SandboxInfo) error
