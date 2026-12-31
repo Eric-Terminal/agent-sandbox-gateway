@@ -131,7 +131,7 @@ install_gvisor() {
     local gvisor_url="https://storage.googleapis.com/gvisor/releases/release/latest/${uname_arch}"
     local tmp_dir
     tmp_dir="$(mktemp -d)"
-    trap 'rm -rf "${tmp_dir}"' RETURN
+    trap 'rm -rf "${tmp_dir:-}"' RETURN
 
     local curl_proxy_args=()
     if [[ -n "${BOOTSTRAP_PROXY}" ]]; then
@@ -144,11 +144,9 @@ install_gvisor() {
     (
         cd "${tmp_dir}"
         sha512sum -c gvisor.tar.zstd.sha512
-        tar --zstd -xf gvisor.tar.zstd
+        tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
     )
-    chmod 0755 "${tmp_dir}/runsc" "${tmp_dir}/containerd-shim-runsc-v1"
-    install -m 0755 "${tmp_dir}/runsc" /usr/local/bin/runsc
-    install -m 0755 "${tmp_dir}/containerd-shim-runsc-v1" /usr/local/bin/containerd-shim-runsc-v1
+    chmod -R a+rx /usr/local/bin/runsc /usr/local/bin/containerd-shim-runsc-v1 /usr/local/bin/gvisor-bin 2>/dev/null || true
 }
 
 configure_docker_daemon() {
