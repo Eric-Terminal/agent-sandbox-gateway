@@ -49,7 +49,7 @@
   - **计算隔离**：默认使用 `gVisor (runsc)` 运行时、`CapDrop: ALL`、`no-new-privileges`、只读根文件系统、`pids-limit` 防 Fork 炸弹、禁用额外 Swap。
   - **存储防炸盘**：Linux root 环境下自动创建固定配额（默认 2GB）的 `ext4` 稀疏镜像文件并通过 `loop` 挂载至 `/workspace`；所有宿主侧文件读取、补丁与导出均通过逐级 `Lstat` + `EvalSymlinks` 阻断路径穿越与软链接逃逸。
   - **网络防滥用与防 SSRF**：物理切断容器 L3/L4 直连（阻断 ICMP、UDP 洪泛、Raw Socket 端口扫描与非标端口连接）；无论是用户自定义的上游模型 `Base URL` 还是沙箱内部出站请求，均经过 IANA 保留段 / CGNAT (`100.64.0.0/10`) / Fake-IP (`198.18.0.0/15`) / 自定义 `extra_blocked_cidrs` 及 302 重定向二次校验。
-- **单二进制开箱即用**：基于纯 Go `modernc.org/sqlite` 与 `embed.FS`，`CGO_ENABLED=0` 静态编译后单个可执行文件即包含后端网关、七层出站代理与完整的前端管理面板。
+- **单二进制开箱即用 & 双存储后端可选**：默认内置纯 Go `modernc.org/sqlite`（WAL 模式零外部依赖开箱即用），同时支持通过配置一键切换至外部 **MySQL 8.0+ / MariaDB**（纯 Go 驱动，`CGO_ENABLED=0` 静态编译后单个可执行文件即包含双数据库后端、网关、七层出站代理与完整的前端管理面板）。
 
 ---
 
@@ -98,6 +98,8 @@ cp config.example.json config.json
 | `listen_addr` | `ASG_LISTEN_ADDR` | 控制台与 OpenAI 兼容 API 监听地址（默认 `127.0.0.1:8090`，建议配合反向代理或 Cloudflare Tunnel 暴露 HTTPS） |
 | `public_base_url` | `ASG_PUBLIC_BASE_URL` | 外部访问根地址（留空时自动依据 `X-Forwarded-Proto` 与 `Host` 动态推导） |
 | `data_dir` | `ASG_DATA_DIR` | SQLite 数据库与沙箱工作区镜像存放目录（默认 `./data`） |
+| `database.driver` | `ASG_DB_DRIVER` | 数据库引擎：默认 `sqlite`（内置开箱即用），可选设为 `mysql` |
+| `database.dsn` | `ASG_DB_DSN` | 当 `driver=mysql` 时必填，如 `user:pass@tcp(127.0.0.1:3306)/asg?charset=utf8mb4` |
 | `admin_username` | `ASG_ADMIN_USERNAME` | 指定管理员用户名（留空时系统**首个注册账号**自动成为已激活管理员） |
 | `network.tunnel_proxy_url` | `ASG_TUNNEL_PROXY_URL` | 可选上游代理地址（支持 `http://`、`https://`、`socks5://`、`socks5h://`）；留空时全部走防重绑定安全直连 |
 | `network.egress_listen_addr` | `ASG_EGRESS_LISTEN_ADDR` | 面向沙箱隔离网桥的七层出站代理监听地址（默认 `172.28.0.1:3128`） |

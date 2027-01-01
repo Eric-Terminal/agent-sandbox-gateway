@@ -17,7 +17,7 @@ func (s *SQLiteStore) UpsertUserSandboxEnv(ctx context.Context, env *model.Sandb
 	}
 
 	nowNS := timeToUnixNano(time.Now().UTC())
-	_, err := s.db.ExecContext(ctx, `
+	query := `
 		INSERT INTO user_sandbox_envs (
 			user_id, env_key, encrypted_value, masked_value, description, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -26,7 +26,20 @@ func (s *SQLiteStore) UpsertUserSandboxEnv(ctx context.Context, env *model.Sandb
 			masked_value = excluded.masked_value,
 			description = excluded.description,
 			updated_at = excluded.updated_at
-	`, env.UserID, env.Key, env.EncryptedValue, env.MaskedValue, env.Description, nowNS, nowNS)
+	`
+	if s.isMySQL() {
+		query = `
+			INSERT INTO user_sandbox_envs (
+				user_id, env_key, encrypted_value, masked_value, description, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON DUPLICATE KEY UPDATE
+				encrypted_value = VALUES(encrypted_value),
+				masked_value = VALUES(masked_value),
+				description = VALUES(description),
+				updated_at = VALUES(updated_at)
+		`
+	}
+	_, err := s.db.ExecContext(ctx, query, env.UserID, env.Key, env.EncryptedValue, env.MaskedValue, env.Description, nowNS, nowNS)
 	if err != nil {
 		if isForeignKeyConstraintErr(err) {
 			return nil, ErrNotFound

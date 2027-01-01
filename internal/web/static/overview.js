@@ -205,10 +205,12 @@
       tunnelDetail = `端点 <span class="mono">${c.escapeHTML(tunnel.endpoint || "-")}</span>${errNote}`;
     }
     const egressAddr = services.egress_listen_addr ? ` · ${c.escapeHTML(services.egress_listen_addr)}` : "";
+    const dbDriver = (services.database_driver || "sqlite").toUpperCase();
     const tunnelCardHTML = `
       <div class="stat-card">
         <div class="stat-head">
           <span class="stat-label">代理隧道与安全出站</span>
+          <span class="badge badge-neutral mono">${c.escapeHTML(dbDriver)}</span>
         </div>
         <div>${tunnelBadge}</div>
         <div class="stat-sub">${tunnelDetail}</div>

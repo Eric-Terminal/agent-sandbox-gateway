@@ -17,7 +17,37 @@ func (s *SQLiteStore) BootstrapFirstAdmin(
 	username, passwordHash string,
 	maxSandboxes int,
 ) (*model.User, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	var (
+		tx  *sql.Tx
+		err error
+	)
+	if s.isMySQL() {
+		// MySQL 多连接池/多实例并发初始化时，在固定连接上借助会话级命名锁保证严格互斥。
+		conn, connErr := s.db.Conn(ctx)
+		if connErr != nil {
+			return nil, fmt.Errorf("获取首管理员初始化数据库连接失败: %w", connErr)
+		}
+		defer func() {
+			_ = conn.Close()
+		}()
+
+		var locked sql.NullInt64
+		if err := conn.QueryRowContext(ctx, `SELECT GET_LOCK('asg_bootstrap_first_admin', 5)`).Scan(&locked); err != nil {
+			return nil, fmt.Errorf("获取首管理员初始化互斥锁失败: %w", err)
+		}
+		if !locked.Valid || locked.Int64 != 1 {
+			return nil, errors.New("获取首管理员初始化互斥锁超时，请稍后重试")
+		}
+		defer func() {
+			relCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_, _ = conn.ExecContext(relCtx, `DO RELEASE_LOCK('asg_bootstrap_first_admin')`)
+		}()
+
+		tx, err = conn.BeginTx(ctx, nil)
+	} else {
+		tx, err = s.db.BeginTx(ctx, nil)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("开启首管理员初始化事务失败: %w", err)
 	}

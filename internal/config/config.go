@@ -9,19 +9,30 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
-// Config 定义网关控制面、网络守卫、沙箱引擎与 Agent 循环的完整配置。
+// Config 定义网关控制面、存储后端、网络守卫、沙箱引擎与 Agent 循环的完整配置。
 type Config struct {
-	ListenAddr    string        `json:"listen_addr"`
-	PublicBaseURL string        `json:"public_base_url"`
-	DataDir       string        `json:"data_dir"`
-	MasterKey     string        `json:"master_key"`
-	AdminUsername string        `json:"admin_username"`
-	Network       NetworkConfig `json:"network"`
-	Sandbox       SandboxConfig `json:"sandbox"`
-	Harness       HarnessConfig `json:"harness"`
+	ListenAddr    string         `json:"listen_addr"`
+	PublicBaseURL string         `json:"public_base_url"`
+	DataDir       string         `json:"data_dir"`
+	MasterKey     string         `json:"master_key"`
+	AdminUsername string         `json:"admin_username"`
+	Database      DatabaseConfig `json:"database"`
+	Network       NetworkConfig  `json:"network"`
+	Sandbox       SandboxConfig  `json:"sandbox"`
+	Harness       HarnessConfig  `json:"harness"`
+}
+
+// DatabaseConfig 定义持久化数据库后端参数（默认使用内置纯 Go SQLite，可选切换至外部 MySQL 8.0+ / MariaDB）。
+type DatabaseConfig struct {
+	Driver                  string `json:"driver"`
+	DSN                     string `json:"dsn"`
+	MaxOpenConns            int    `json:"max_open_conns"`
+	MaxIdleConns            int    `json:"max_idle_conns"`
+	ConnMaxLifetimeSeconds  int    `json:"conn_max_lifetime_seconds"`
 }
 
 // NetworkConfig 定义双通道智能出站（国内直连 + 海外走家庭 SSH 反向隧道）与沙箱七层出站代理参数。
@@ -74,6 +85,13 @@ func Default() Config {
 		ListenAddr:    "127.0.0.1:8090",
 		PublicBaseURL: "",
 		DataDir:       "./data",
+		Database: DatabaseConfig{
+			Driver:                 "sqlite",
+			DSN:                    "",
+			MaxOpenConns:           25,
+			MaxIdleConns:           10,
+			ConnMaxLifetimeSeconds: 300,
+		},
 		Network: NetworkConfig{
 			TunnelProxyURL:     "",
 			EgressListenAddr:   "172.28.0.1:3128",
@@ -158,6 +176,31 @@ func Load(path string) (Config, error) {
 	}
 	if v := strings.TrimSpace(os.Getenv("ASG_ADMIN_USERNAME")); v != "" {
 		cfg.AdminUsername = v
+	}
+	if v := strings.TrimSpace(os.Getenv("ASG_DB_DRIVER")); v != "" {
+		cfg.Database.Driver = v
+	}
+	if v, ok := os.LookupEnv("ASG_DB_DSN"); ok {
+		cfg.Database.DSN = strings.TrimSpace(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("ASG_DB_MAX_OPEN_CONNS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Database.MaxOpenConns = n
+		}
+	}
+
+	cfg.Database.Driver = strings.ToLower(strings.TrimSpace(cfg.Database.Driver))
+	if cfg.Database.Driver == "" {
+		cfg.Database.Driver = "sqlite"
+	}
+	switch cfg.Database.Driver {
+	case "sqlite":
+	case "mysql":
+		if strings.TrimSpace(cfg.Database.DSN) == "" {
+			return cfg, errors.New("启用 mysql 数据库驱动时必须配置 database.dsn（或环境变量 ASG_DB_DSN）")
+		}
+	default:
+		return cfg, fmt.Errorf("不支持的数据库驱动 %q（仅支持 sqlite 或 mysql）", cfg.Database.Driver)
 	}
 	if v, ok := os.LookupEnv("ASG_TUNNEL_PROXY_URL"); ok {
 		cfg.Network.TunnelProxyURL = strings.TrimSpace(v)

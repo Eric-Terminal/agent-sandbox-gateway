@@ -247,14 +247,17 @@ func (s *SQLiteStore) CreateAutomationInvocation(ctx context.Context, inv *model
 		return nil, fmt.Errorf("创建定时任务执行记录失败: %w", err)
 	}
 
-	// 单任务仅保留最近 maxInvocationsPerAutomation 条执行历史，避免长期周期运行无限膨胀。
+	// 单任务仅保留最近 maxInvocationsPerAutomation 条执行历史，避免长期周期运行无限膨胀；
+	// 使用派生表包装子查询以同时兼容 SQLite 与 MySQL/MariaDB（规避 Error 1093 及 IN+LIMIT 限制）。
 	_, _ = s.db.ExecContext(ctx, `
 		DELETE FROM automation_invocations
 		WHERE automation_id = ? AND id NOT IN (
-			SELECT id FROM automation_invocations
-			WHERE automation_id = ?
-			ORDER BY started_at DESC, id DESC
-			LIMIT ?
+			SELECT keep_id FROM (
+				SELECT id AS keep_id FROM automation_invocations
+				WHERE automation_id = ?
+				ORDER BY started_at DESC, id DESC
+				LIMIT ?
+			) AS keep_rows
 		)
 	`, inv.AutomationID, inv.AutomationID, maxInvocationsPerAutomation)
 

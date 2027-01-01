@@ -4,6 +4,13 @@
   "data_dir": "./data",
   "master_key": "",
   "admin_username": "",
+  "database": {
+    "driver": "sqlite",
+    "dsn": "",
+    "max_open_conns": 25,
+    "max_idle_conns": 10,
+    "conn_max_lifetime_seconds": 300
+  },
   "network": {
     "tunnel_proxy_url": "",
     "egress_listen_addr": "172.28.0.1:3128",

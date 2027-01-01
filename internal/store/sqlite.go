@@ -9,15 +9,29 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	_ "modernc.org/sqlite"
+)
+
+// dbDialect 标识底层 SQL 存储引擎方言，用于在共享 CRUD 实现中处理少量方言差异。
+type dbDialect uint8
+
+const (
+	dialectSQLite dbDialect = iota
+	dialectMySQL
 )
 
 // 编译期确保 SQLiteStore 完整实现 Repository 契约。
 var _ Repository = (*SQLiteStore)(nil)
 
-// SQLiteStore 基于纯 Go modernc.org/sqlite 实现网关全部持久化能力。
+// SQLiteStore 基于纯 Go modernc.org/sqlite 实现网关全部持久化能力，并作为共享 SQL 执行内核被 MySQLStore 复用。
 type SQLiteStore struct {
-	db *sql.DB
+	db      *sql.DB
+	dialect dbDialect
+}
+
+func (s *SQLiteStore) isMySQL() bool {
+	return s != nil && s.dialect == dialectMySQL
 }
 
 // NewSQLiteStore 打开或初始化 SQLite 数据库，启用 WAL、外键约束与忙等待，并自动创建所有表与索引。
@@ -417,20 +431,28 @@ func isMemoryDSN(dsn string) bool {
 	return dsn == ":memory:" || strings.Contains(strings.ToLower(dsn), "mode=memory")
 }
 
-// isUniqueConstraintErr 识别 modernc.org/sqlite 返回的唯一键约束冲突错误。
+// isUniqueConstraintErr 识别 SQLite 与 MySQL/MariaDB 返回的唯一键或主键约束冲突错误。
 func isUniqueConstraintErr(err error) bool {
 	if err == nil {
 		return false
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+		return true
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "UNIQUE constraint failed") ||
 		strings.Contains(msg, "PRIMARY KEY constraint failed")
 }
 
-// isForeignKeyConstraintErr 识别外键引用不存在的约束错误。
+// isForeignKeyConstraintErr 识别 SQLite 与 MySQL/MariaDB 返回的外键约束冲突错误。
 func isForeignKeyConstraintErr(err error) bool {
 	if err == nil {
 		return false
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) && (mysqlErr.Number == 1451 || mysqlErr.Number == 1452) {
+		return true
 	}
 	return strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
 }

@@ -46,4 +46,33 @@ func TestLoadDefaultsAndEnvOverrides(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("期望 master.key 权限为 0600，实际为 %o", info.Mode().Perm())
 	}
+	if cfg.Database.Driver != "sqlite" {
+		t.Fatalf("默认数据库驱动应为 sqlite，实际为 %q", cfg.Database.Driver)
+	}
+}
+
+func TestLoadDatabaseDriverValidation(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("ASG_DATA_DIR", tmp)
+	t.Setenv("ASG_DB_DRIVER", "mysql")
+	t.Setenv("ASG_DB_DSN", "")
+
+	if _, err := Load(""); err == nil {
+		t.Fatalf("期望 mysql 驱动未配置 DSN 时返回错误")
+	}
+
+	t.Setenv("ASG_DB_DSN", "user:pass@tcp(127.0.0.1:3306)/asg")
+	t.Setenv("ASG_DB_MAX_OPEN_CONNS", "40")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("合法 mysql 配置加载失败: %v", err)
+	}
+	if cfg.Database.Driver != "mysql" || cfg.Database.MaxOpenConns != 40 {
+		t.Fatalf("mysql 配置解析异常: %+v", cfg.Database)
+	}
+
+	t.Setenv("ASG_DB_DRIVER", "postgres")
+	if _, err := Load(""); err == nil {
+		t.Fatalf("期望未知数据库驱动返回错误")
+	}
 }

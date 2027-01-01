@@ -23,7 +23,7 @@ func (s *SQLiteStore) UpsertSandbox(ctx context.Context, info *model.SandboxInfo
 		lastActiveAt = now
 	}
 
-	_, err := s.db.ExecContext(ctx, `
+	query := `
 		INSERT INTO sandboxes (
 			id, user_id, container_id, container_name, container_ip, state,
 			workspace_dir, loop_image_path, archive_path, disk_quota_mb,
@@ -41,7 +41,29 @@ func (s *SQLiteStore) UpsertSandbox(ctx context.Context, info *model.SandboxInfo
 			archive_path = excluded.archive_path,
 			disk_quota_mb = excluded.disk_quota_mb,
 			last_active_at = excluded.last_active_at
-	`,
+	`
+	if s.isMySQL() {
+		query = `
+			INSERT INTO sandboxes (
+				id, user_id, container_id, container_name, container_ip, state,
+				workspace_dir, loop_image_path, archive_path, disk_quota_mb,
+				last_active_at, created_at
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON DUPLICATE KEY UPDATE
+				user_id = VALUES(user_id),
+				container_id = VALUES(container_id),
+				container_name = VALUES(container_name),
+				container_ip = VALUES(container_ip),
+				state = VALUES(state),
+				workspace_dir = VALUES(workspace_dir),
+				loop_image_path = VALUES(loop_image_path),
+				archive_path = VALUES(archive_path),
+				disk_quota_mb = VALUES(disk_quota_mb),
+				last_active_at = VALUES(last_active_at)
+		`
+	}
+	_, err := s.db.ExecContext(ctx, query,
 		info.ID, info.UserID, info.ContainerID, info.ContainerName, info.ContainerIP, string(info.State),
 		info.WorkspaceDir, info.LoopImagePath, info.ArchivePath, info.DiskQuotaMB,
 		timeToUnixNano(lastActiveAt), timeToUnixNano(createdAt),
@@ -134,7 +156,7 @@ func (s *SQLiteStore) SaveTurnTrajectory(ctx context.Context, traj *model.TurnTr
 		createdAt = time.Now().UTC()
 	}
 
-	_, err = s.db.ExecContext(ctx, `
+	query := `
 		INSERT INTO turn_trajectories (anchor_hash, user_id, channel_id, sandbox_id, expanded_messages_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(user_id, anchor_hash) DO UPDATE SET
@@ -142,7 +164,19 @@ func (s *SQLiteStore) SaveTurnTrajectory(ctx context.Context, traj *model.TurnTr
 			sandbox_id = excluded.sandbox_id,
 			expanded_messages_json = excluded.expanded_messages_json,
 			created_at = excluded.created_at
-	`, traj.AnchorHash, traj.UserID, traj.ChannelID, traj.SandboxID, string(payload), timeToUnixNano(createdAt))
+	`
+	if s.isMySQL() {
+		query = `
+			INSERT INTO turn_trajectories (anchor_hash, user_id, channel_id, sandbox_id, expanded_messages_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?)
+			ON DUPLICATE KEY UPDATE
+				channel_id = VALUES(channel_id),
+				sandbox_id = VALUES(sandbox_id),
+				expanded_messages_json = VALUES(expanded_messages_json),
+				created_at = VALUES(created_at)
+		`
+	}
+	_, err = s.db.ExecContext(ctx, query, traj.AnchorHash, traj.UserID, traj.ChannelID, traj.SandboxID, string(payload), timeToUnixNano(createdAt))
 	if err != nil {
 		return fmt.Errorf("保存多轮轨迹锚点失败: %w", err)
 	}
@@ -257,7 +291,7 @@ func (s *SQLiteStore) SaveResponseRecord(ctx context.Context, rec *model.Respons
 		status = "completed"
 	}
 
-	_, err = s.db.ExecContext(ctx, `
+	query := `
 		INSERT INTO response_records (
 			response_id, previous_response_id, user_id, channel_id, sandbox_id,
 			model, status, error_text, history_messages_json, response_json, created_at
@@ -274,7 +308,28 @@ func (s *SQLiteStore) SaveResponseRecord(ctx context.Context, rec *model.Respons
 			history_messages_json = excluded.history_messages_json,
 			response_json = excluded.response_json,
 			created_at = excluded.created_at
-	`,
+	`
+	if s.isMySQL() {
+		query = `
+			INSERT INTO response_records (
+				response_id, previous_response_id, user_id, channel_id, sandbox_id,
+				model, status, error_text, history_messages_json, response_json, created_at
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON DUPLICATE KEY UPDATE
+				previous_response_id = VALUES(previous_response_id),
+				user_id = VALUES(user_id),
+				channel_id = VALUES(channel_id),
+				sandbox_id = VALUES(sandbox_id),
+				model = VALUES(model),
+				status = VALUES(status),
+				error_text = VALUES(error_text),
+				history_messages_json = VALUES(history_messages_json),
+				response_json = VALUES(response_json),
+				created_at = VALUES(created_at)
+		`
+	}
+	_, err = s.db.ExecContext(ctx, query,
 		rec.ResponseID, rec.PreviousResponseID, rec.UserID, rec.ChannelID, rec.SandboxID,
 		rec.Model, status, rec.ErrorText, string(historyJSON), respBytes, timeToUnixNano(createdAt),
 	)

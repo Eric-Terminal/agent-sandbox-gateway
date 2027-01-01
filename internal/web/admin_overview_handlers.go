@@ -36,6 +36,7 @@ type adminSandboxesSummary struct {
 }
 
 type adminServicesSummary struct {
+	DatabaseDriver   string                      `json:"database_driver"`
 	Runtime          string                      `json:"runtime"`
 	EgressListenAddr string                      `json:"egress_listen_addr"`
 	Tunnel           telemetry.TunnelProbeResult `json:"tunnel"`
@@ -134,8 +135,13 @@ func (s *ConsoleServer) handleAdminOverview(w http.ResponseWriter, r *http.Reque
 		sandboxesSummary.TotalDiskUsedBytes += telemetry.MeasureSandboxDiskBytes(s.cfg.DataDir, sb.ID)
 	}
 
+	dbDriver := strings.ToLower(strings.TrimSpace(s.cfg.Database.Driver))
+	if dbDriver == "" {
+		dbDriver = "sqlite"
+	}
 	host := telemetry.CollectHostStats(s.cfg.DataDir)
 	services := adminServicesSummary{
+		DatabaseDriver:   dbDriver,
 		Runtime:          s.cfg.Sandbox.Runtime,
 		EgressListenAddr: s.cfg.Network.EgressListenAddr,
 		Tunnel:           telemetry.ProbeTunnelProxy(s.cfg.Network.TunnelProxyURL, 600*time.Millisecond),

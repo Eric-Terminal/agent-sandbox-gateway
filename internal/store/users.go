@@ -160,14 +160,25 @@ func (s *SQLiteStore) UpdateUserPassword(ctx context.Context, userID int64, pass
 
 func (s *SQLiteStore) CreateWebSession(ctx context.Context, tokenHash string, userID int64, expiresAt time.Time) error {
 	nowNS := timeToUnixNano(time.Now().UTC())
-	_, err := s.db.ExecContext(ctx, `
+	query := `
 		INSERT INTO web_sessions (token_hash, user_id, expires_at, created_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(token_hash) DO UPDATE SET
 			user_id = excluded.user_id,
 			expires_at = excluded.expires_at,
 			created_at = excluded.created_at
-	`, tokenHash, userID, timeToUnixNano(expiresAt), nowNS)
+	`
+	if s.isMySQL() {
+		query = `
+			INSERT INTO web_sessions (token_hash, user_id, expires_at, created_at)
+			VALUES (?, ?, ?, ?)
+			ON DUPLICATE KEY UPDATE
+				user_id = VALUES(user_id),
+				expires_at = VALUES(expires_at),
+				created_at = VALUES(created_at)
+		`
+	}
+	_, err := s.db.ExecContext(ctx, query, tokenHash, userID, timeToUnixNano(expiresAt), nowNS)
 	if err != nil {
 		if isForeignKeyConstraintErr(err) {
 			return ErrNotFound

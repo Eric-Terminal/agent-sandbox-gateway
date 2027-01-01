@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -44,10 +43,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	dbPath := filepath.Join(cfg.DataDir, "gateway.db")
-	repo, err := store.NewSQLiteStore(dbPath)
+	repo, err := store.Open(cfg)
 	if err != nil {
-		slog.Error("初始化 SQLite 存储失败", "db", dbPath, "err", err)
+		slog.Error("初始化持久化存储失败", "driver", cfg.Database.Driver, "err", err)
 		os.Exit(1)
 	}
 	defer func() {
@@ -149,6 +147,7 @@ func main() {
 	go func() {
 		slog.Info("Agent Sandbox Gateway 已启动",
 			"listen", cfg.ListenAddr,
+			"db_driver", cfg.Database.Driver,
 			"runtime", cfg.Sandbox.Runtime,
 			"data_dir", cfg.DataDir,
 		)

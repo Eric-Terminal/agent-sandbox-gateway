@@ -45,7 +45,7 @@ func (s *SQLiteStore) UpsertUserTOTP(ctx context.Context, totp *model.UserTOTP) 
 	if totp.Verified {
 		verified = 1
 	}
-	_, err := s.db.ExecContext(ctx, `
+	query := `
 		INSERT INTO user_totp (user_id, encrypted_secret, verified, last_used_step, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(user_id) DO UPDATE SET
@@ -53,7 +53,19 @@ func (s *SQLiteStore) UpsertUserTOTP(ctx context.Context, totp *model.UserTOTP) 
 			verified = excluded.verified,
 			last_used_step = excluded.last_used_step,
 			updated_at = excluded.updated_at
-	`, totp.UserID, totp.EncryptedSecret, verified, totp.LastUsedStep, timeToUnixNano(created), timeToUnixNano(now))
+	`
+	if s.isMySQL() {
+		query = `
+			INSERT INTO user_totp (user_id, encrypted_secret, verified, last_used_step, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?)
+			ON DUPLICATE KEY UPDATE
+				encrypted_secret = VALUES(encrypted_secret),
+				verified = VALUES(verified),
+				last_used_step = VALUES(last_used_step),
+				updated_at = VALUES(updated_at)
+		`
+	}
+	_, err := s.db.ExecContext(ctx, query, totp.UserID, totp.EncryptedSecret, verified, totp.LastUsedStep, timeToUnixNano(created), timeToUnixNano(now))
 	if err != nil {
 		if isForeignKeyConstraintErr(err) {
 			return ErrNotFound
