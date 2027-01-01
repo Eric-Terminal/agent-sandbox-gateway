@@ -344,6 +344,7 @@ func TestMySQLMigrateDDLAndIdempotentAlter(t *testing.T) {
 		"user_sandbox_envs", "sandboxes", "turn_trajectories", "response_records",
 		"user_files", "skills", "agent_profiles", "agent_sessions",
 		"agent_session_events", "agent_automations", "automation_invocations",
+		"daily_usage_stats", "notification_channels",
 	}
 
 	// 检测任意 TEXT/LONGTEXT/BLOB/LONGBLOB 列上违规携带 DEFAULT 的模式。
@@ -378,21 +379,21 @@ func TestMySQLMigrateDDLAndIdempotentAlter(t *testing.T) {
 	}
 
 	if len(seenTables) != len(expectedTables) {
-		t.Fatalf("期望 19 张表，实际建表 %d 张", len(seenTables))
+		t.Fatalf("期望 21 张表，实际建表 %d 张", len(seenTables))
 	}
 	for _, tbl := range expectedTables {
 		if !seenTables[tbl] {
 			t.Fatalf("缺少 MySQL 建表语句: %s", tbl)
 		}
 	}
-	if infoSchemaChecks != 4 {
-		t.Fatalf("期望执行 4 次 INFORMATION_SCHEMA.COLUMNS 检查，实际 %d 次", infoSchemaChecks)
+	if infoSchemaChecks != 13 {
+		t.Fatalf("期望执行 13 次 INFORMATION_SCHEMA.COLUMNS 检查，实际 %d 次", infoSchemaChecks)
 	}
 	if alterCount != 0 {
 		t.Fatalf("列已存在时不应执行 ALTER TABLE，实际执行 %d 次", alterCount)
 	}
 
-	// 场景 2：模拟旧库缺列时幂等补齐 4 列。
+	// 场景 2：模拟旧库缺列时幂等补齐 13 列。
 	rec.reset()
 	rec.mu.Lock()
 	rec.infoSchemaCount = 0
@@ -409,8 +410,8 @@ func TestMySQLMigrateDDLAndIdempotentAlter(t *testing.T) {
 			}
 		}
 	}
-	if alterCount != 4 {
-		t.Fatalf("期望补齐 4 列 ALTER TABLE，实际执行 %d 次", alterCount)
+	if alterCount != 13 {
+		t.Fatalf("期望补齐 13 列 ALTER TABLE，实际执行 %d 次", alterCount)
 	}
 }
 

@@ -33,7 +33,7 @@ const sandboxSystemPrompt = `[沙箱运行环境]
 你拥有一个持久化的独立 Linux 工作区 (/workspace) 及 7 个内置工具（sandbox_bash、sandbox_python、sandbox_apply_patch、sandbox_read_file、sandbox_write_file、sandbox_export_file、sandbox_automation）。
 仅在确实需要运行命令、执行有状态 Python 分析、读写代码、修改文件或导出交付产物时调用沙箱工具；普通问答与闲聊无需调用。
 当用户要求定时、周期或在未来某个时间自动执行任务，或查看、暂停、恢复、删除已有定时任务时，请调用 sandbox_automation。
-若需向用户提供工作区中生成的图表、报告或文件，可使用 sandbox_python 返回的 exported_files 链接或调用 sandbox_export_file 获取下载链接，再用 Markdown 链接或图片语法展示。`
+若需向用户提供工作区中生成的网页、图表、图片、Markdown 报告或文件，可使用 sandbox_python 返回的 exported_files 或调用 sandbox_export_file 获取链接，优先将 preview_url 发给用户直接在线隔离预览，并附带 download_url 供下载保存。`
 
 var builtinToolSet = map[string]struct{}{
 	ToolSandboxBash:       {},
@@ -162,7 +162,8 @@ func BuiltinToolDefinitions() []model.ToolDefinition {
 						"run_at": {"type": "string", "description": "单次预约执行的 RFC3339 时间戳（如 2027-01-01T09:00:00+08:00），one_time 时必填"},
 						"prompt": {"type": "string", "description": "到点后交由 AI 自动执行的完整任务描述（create 时必填）"},
 						"target_type": {"type": "string", "enum": ["new_session", "existing_session"], "description": "每次执行时新建会话或续接固定会话，默认 new_session"},
-						"reuse_current_sandbox": {"type": "boolean", "description": "若当前对话已绑定沙箱，是否让定时任务复用同一 /workspace 工作区，默认 true"}
+						"reuse_current_sandbox": {"type": "boolean", "description": "若当前对话已绑定沙箱，是否让定时任务复用同一 /workspace 工作区，默认 true"},
+						"notify_policy": {"type": "string", "enum": ["always", "on_failure", "never"], "description": "执行完成后是否主动消息推送：always（始终推送，默认）、on_failure（仅失败推送）、never（不推送）"}
 					},
 					"required": ["action"]
 				}
@@ -379,6 +380,8 @@ func (s *Server) executeBuiltinTool(ctx context.Context, sandboxID string, publi
 
 		type exportedFileItem struct {
 			Path        string `json:"path"`
+			URL         string `json:"url"`
+			PreviewURL  string `json:"preview_url"`
 			DownloadURL string `json:"download_url"`
 		}
 		var exportedFiles []exportedFileItem
@@ -392,9 +395,12 @@ func (s *Server) executeBuiltinTool(ctx context.Context, sandboxID string, publi
 					continue
 				}
 				token := s.vault.SignArtifact(sandboxID, cleanRel, expiresAt)
+				rawURL := buildArtifactDownloadURL(publicBaseURL, token, cleanRel)
 				exportedFiles = append(exportedFiles, exportedFileItem{
 					Path:        cleanRel,
-					DownloadURL: buildArtifactDownloadURL(publicBaseURL, token, cleanRel),
+					URL:         rawURL,
+					PreviewURL:  buildArtifactPreviewURL(publicBaseURL, token, cleanRel),
+					DownloadURL: rawURL + "?download=1",
 				})
 			}
 		}
@@ -507,15 +513,19 @@ func (s *Server) executeBuiltinTool(ctx context.Context, sandboxID string, publi
 
 		ttl := time.Duration(s.cfg.Harness.ArtifactTTLSeconds) * time.Second
 		token := s.vault.SignArtifact(sandboxID, cleanRel, time.Now().Add(ttl))
-		downloadURL := buildArtifactDownloadURL(publicBaseURL, token, cleanRel)
+		rawURL := buildArtifactDownloadURL(publicBaseURL, token, cleanRel)
+		previewURL := buildArtifactPreviewURL(publicBaseURL, token, cleanRel)
+		downloadURL := rawURL + "?download=1"
 
 		resp, _ := json.Marshal(map[string]any{
 			"status":             "ok",
 			"path":               cleanRel,
 			"size_bytes":         size,
+			"url":                rawURL,
+			"preview_url":        previewURL,
 			"download_url":       downloadURL,
 			"expires_in_seconds": s.cfg.Harness.ArtifactTTLSeconds,
-			"hint":               "可在回复中使用 Markdown 链接或图片语法向用户展示该产物链接。",
+			"hint":               "网页、交互式图表、图片、Markdown 报告或代码文件可优先将 preview_url 发给用户直接点开在线预览，并提供 download_url 供下载保存。",
 		})
 		return string(resp), fmt.Sprintf("已生成导出链接 %s", cleanRel)
 
@@ -555,12 +565,21 @@ func normalizeArtifactRelPath(raw string) (string, error) {
 
 // buildArtifactDownloadURL 逐段转义相对路径并拼接完整短效签名下载 URL，保留路径分隔符 '/'。
 func buildArtifactDownloadURL(publicBaseURL, token, cleanRelPath string) string {
+	return buildSignedArtifactRouteURL(publicBaseURL, "/artifacts/", token, cleanRelPath)
+}
+
+// buildArtifactPreviewURL 逐段转义相对路径并拼接完整短效签名在线隔离预览 URL。
+func buildArtifactPreviewURL(publicBaseURL, token, cleanRelPath string) string {
+	return buildSignedArtifactRouteURL(publicBaseURL, "/preview/", token, cleanRelPath)
+}
+
+func buildSignedArtifactRouteURL(publicBaseURL, routePrefix, token, cleanRelPath string) string {
 	segs := strings.Split(cleanRelPath, "/")
 	for i, seg := range segs {
 		segs[i] = url.PathEscape(seg)
 	}
 	base := strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
-	return base + "/artifacts/" + url.PathEscape(token) + "/" + strings.Join(segs, "/")
+	return base + routePrefix + url.PathEscape(token) + "/" + strings.Join(segs, "/")
 }
 
 // truncateHeadTail 对超出上限的大文本按 UTF-8 字符边界做头尾保留截断。

@@ -2,29 +2,31 @@
 
 一个纯 Go 静态编译、零外部重型依赖的自托管多租户 AI Agent 云端沙箱网关。
 
-将任意兼容 OpenAI 协议的模型服务（OpenAI、xAI、DeepSeek、OpenRouter 或自建渠道）透明升级为**自带受控 Linux 代码执行沙箱**的 Agent 接口：任何标准聊天客户端（Cherry Studio、NextChat、ETOS LLM Studio、OpenAI SDK 等）无需安装本地插件，只需填入本网关分配的 `Base URL` 与 `ek_` 密钥，即可在多轮对话中无缝获得持久化的 `gVisor` 安全沙箱环境。
+将任意兼容 OpenAI 或 Anthropic 协议的模型服务（OpenAI、Anthropic Claude、xAI、DeepSeek、OpenRouter 或自建渠道）透明升级为**自带受控 Linux 代码执行沙箱**的 Agent 接口：任何标准客户端（Cherry Studio、Claude Code、NextChat、ETOS LLM Studio、OpenAI / Anthropic SDK 等）无需安装本地插件，只需填入本网关分配的 `Base URL` 与 `ek_` 密钥，即可在多轮对话中无缝获得持久化的 `gVisor` 安全沙箱环境。
 
 ---
 
 ## 架构概览
 
 ```text
-[通用聊天客户端 / OpenAI SDK]
-   │  POST /v1/chat/completions 或 POST /v1/responses (Bearer ek_xxx)
+[通用聊天客户端 / Claude Code / OpenAI & Anthropic SDK]
+   │  POST /v1/chat/completions · POST /v1/responses · POST /v1/messages (Bearer / x-api-key ek_xxx)
    ▼
 ┌─────────────────────────── Agent Sandbox Gateway (单一静态二进制) ───────────────────────────┐
 │                                                                                              │
 │  1. 控制面与嵌入式控制台 (/)                                                                 │
 │     • 首次空库引导创建管理员 + 邀请激活码核销注册（防公网恶意刷号）+ 单用户并发沙箱配额控制 │
 │     • 原生支持 WebAuthn Passkey 免密/双因素登录、RFC 6238 TOTP 动态口令与一次性应急恢复码    │
+│     • BYOK 私有渠道 + 管理员公共共享渠道：支持每把 ek_ Key 每日 Token / 调用次数熔断保护     │
 │     • 管理员全局监控与沙箱管控面板：宿主机内存/磁盘/隧道探针、全站沙箱强停清理与脱敏出站动态 │
-│     • BYOK 多上游渠道管理：上游 API Key 经 AES-256-GCM 加密存储，绝不落盘明文、绝不注入沙箱 │
 │                                                                                              │
-│  2. 多协议 Harness 与无状态轨迹水合引擎 (/v1/*, /artifacts/*)                                │
+│  2. 多协议 Harness 与无状态轨迹水合引擎 (/v1/*, /artifacts/*, /preview/*)                    │
+│     • OpenAI (/v1/chat/completions, /v1/responses) 与 Anthropic (/v1/messages) 双向协议网桥  │
 │     • 内置 7 项工具 (bash / python常驻内核 / apply_patch / read / write / export / 定时自调度)│
+│     • 沙箱产物双通道：HMAC 短效下载 (/artifacts/*) + CSP Origin:null 隔离在线预览 (/preview/*)│
 │     • 双向文件通道：/v1/files、/v1/containers 及聊天消息内嵌文件附件自动落盘至 /workspace    │
 │     • 异步长任务会话 (/v1/agents/sessions) 与定时自启动任务 (/v1/agents/automations & Cron)  │
-│     • Agent 角色蓝图 (/v1/agents) 与 SKILL.md 技能包 (/v1/skills) 渐进式披露挂载             │
+│     • 定时任务主动消息推送：支持 Bark、Telegram Bot、飞书、企微、Discord 与签名 Webhook      │
 │     • 前缀锚点哈希 + 轨迹水合展开：无状态客户端次轮仅回传纯文本时自动找回沙箱并还原工具链    │
 │                                                                                              │
 │  3. 沙箱运行时引擎 (Docker Engine Socket + gVisor runsc)                                     │
@@ -209,9 +211,16 @@ cp config.example.json config.json
 - **后台异步会话与断线续传 (`/v1/agents/sessions` & `background: true`)**：
   - 支持 `POST /v1/responses` 传 `"background": true` 后台运行并通过 `GET /v1/responses/{id}` 轮询或 `POST /v1/responses/{id}/cancel` 取消；
   - 支持 `POST /v1/agents/sessions` 创建持久化会话，通过 `POST /v1/agents/sessions/{id}/events` 发送 `input`（脱离客户端连接后台独立运行）、`steering`（运行中途插话纠偏）或 `cancel`（紧急中断），并通过 `GET /v1/agents/sessions/{id}/events?after_seq=N&stream=true`（或 `Last-Event-ID`）实现断网零丢失 SSE 续传。
-- **定时与预约自启动任务 (`/v1/agents/automations` + 对话内自调度)**：
+- **定时与预约自启动任务 (`/v1/agents/automations` + 对话内自调度 + 主动推送)**：
   - 支持标准 5 段 Cron + 时区周期触发（`periodic`，内置 5 分钟最短间隔与防重叠保护）以及未来指定时间单次触发（`one_time`）；
-  - 目标支持每次拉起新会话（`new_session`）或跨次续接同一持久化会话与沙箱工作区（`existing_session`），可通过 Web 控制台「定时任务」页手动管理/立即运行/查看历史输出摘要，也可直接在聊天客户端里用自然语言让 AI 调用 `sandbox_automation` 自动编排（内置无人值守防递归分裂保护）。
+  - 目标支持每次拉起新会话（`new_session`）或跨次续接同一持久化会话与沙箱工作区（`existing_session`），可通过 Web 控制台「定时任务」页手动管理/立即运行/查看历史输出摘要，也可直接在聊天客户端里用自然语言让 AI 调用 `sandbox_automation` 自动编排（内置无人值守防递归分裂保护）；
+  - 支持配置加密保存的 **Bark (iOS)、Telegram Bot、飞书、企业微信、Discord 及 HMAC-SHA256 签名 Webhook** 主动推送渠道，在定时任务完成或报错时将 AI 结果摘要实时推送到手机或群聊。
+- **沙箱网页/图表/报告安全在线预览 (`/preview/*`)**：
+  - 对沙箱生成的交互式 HTML（如 Plotly / ECharts 看板）、SVG、图片与 Markdown 报告签发短效预览链接；HTML/SVG 通过**不带 `allow-same-origin` 的 `Content-Security-Policy: sandbox allow-scripts ...`** 强制运行在浏览器 `Origin: null` 不透明唯一源中，既完整保留图表脚本交互，又从物理上隔离网关域名 Cookie 与控制面接口。
+- **原生 Anthropic `/v1/messages` 协议与双向协议网桥**：
+  - 客户端可直接通过 Anthropic 原生 `POST /v1/messages`（`x-api-key: ek_...`）接入（兼容 Claude Code、Anthropic SDK 等），完整享受多轮轨迹水合与 7 大内置沙箱工具；同时上游渠道亦支持配置为 `openai` 或 `anthropic` 原生接口，实现任意客户端与任意上游的双向互通。
+- **Token 用量账本、单 Key 每日熔断与管理员公共共享渠道**：
+  - 自动计量每把 `ek_` Key 与后台任务的当日及累计 Prompt / Completion Token 消耗，支持为单把 Key 设定每日最大 Token 或请求次数上限（超额自动 `429` 熔断防余额烧穿）；管理员还可将指定上游渠道设为全站共享并配置单成员每日免费额度。
 - **管理员总览与隐私安全监控面板**：
   - 管理员专属「总览与监控」面板提供宿主机内存/负载、数据盘余量、全站沙箱实际物理占盘、SSH/上游代理隧道连通延迟、全站沙箱强制停机与清理，以及脱敏后的七层代理出站域名访问/拦截动态（仅记录目标主机与端口，不读取成员对话内容或沙箱文件）。
 

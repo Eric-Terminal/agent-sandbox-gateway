@@ -96,12 +96,19 @@ func buildUpstreamPayload(
 	return json.Marshal(payload)
 }
 
-// callUpstreamNonStream 向绑定的上游渠道发起单步非流式 ChatCompletions 请求。
+// callUpstreamNonStream 向绑定的上游渠道发起单步非流式请求，自动识别 OpenAI 与原生 Anthropic 渠道协议并累计 Token 用量。
 func (s *Server) callUpstreamNonStream(
 	ctx context.Context,
 	auth *model.ResolvedAuth,
 	payload []byte,
 ) (*upstreamStepResult, error) {
+	if strings.EqualFold(strings.TrimSpace(auth.Channel.Protocol), "anthropic") {
+		step, err := s.callAnthropicUpstreamNonStream(ctx, auth, payload)
+		if err == nil {
+			recordContextStepUsage(ctx, payload, step)
+		}
+		return step, err
+	}
 	targetURL := buildUpstreamURL(auth.Channel.BaseURL, "/chat/completions")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
 	if err != nil {
@@ -129,7 +136,11 @@ func (s *Server) callUpstreamNonStream(
 		}
 	}
 
-	return parseNonStreamChatResponse(body)
+	step, err := parseNonStreamChatResponse(body)
+	if err == nil {
+		recordContextStepUsage(ctx, payload, step)
+	}
+	return step, err
 }
 
 // callUpstreamStream 向绑定的上游渠道发起单步流式请求，实时透传正文与思考增量，同时在内存中静默组装 tool_calls。
@@ -139,6 +150,13 @@ func (s *Server) callUpstreamStream(
 	payload []byte,
 	onDelta upstreamDeltaCallback,
 ) (*upstreamStepResult, error) {
+	if strings.EqualFold(strings.TrimSpace(auth.Channel.Protocol), "anthropic") {
+		step, err := s.callAnthropicUpstreamStream(ctx, auth, payload, onDelta)
+		if err == nil {
+			recordContextStepUsage(ctx, payload, step)
+		}
+		return step, err
+	}
 	targetURL := buildUpstreamURL(auth.Channel.BaseURL, "/chat/completions")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
 	if err != nil {
@@ -180,10 +198,15 @@ func (s *Server) callUpstreamStream(
 				return nil, err
 			}
 		}
+		recordContextStepUsage(ctx, payload, step)
 		return step, nil
 	}
 
-	return readUpstreamSSEStream(resp.Body, onDelta)
+	step, err := readUpstreamSSEStream(resp.Body, onDelta)
+	if err == nil {
+		recordContextStepUsage(ctx, payload, step)
+	}
+	return step, err
 }
 
 type chatCompletionRawResponse struct {

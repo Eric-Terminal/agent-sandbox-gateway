@@ -373,7 +373,7 @@ func cloneAutomationPtr(a *model.AgentAutomation) model.AgentAutomation {
 }
 
 func (m *mockRepo) populateAutomationNamesLocked(cp *model.AgentAutomation) {
-	if ch, ok := m.channels[cp.ChannelID]; ok && ch.UserID == cp.UserID {
+	if ch, ok := m.channels[cp.ChannelID]; ok && (ch.UserID == cp.UserID || ch.IsShared) {
 		cp.ChannelName = ch.Name
 	}
 	if cp.AgentID != "" {

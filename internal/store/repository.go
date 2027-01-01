@@ -63,20 +63,39 @@ type Repository interface {
 	DeleteWebSession(ctx context.Context, tokenHash string) error
 	DeleteUserWebSessions(ctx context.Context, userID int64) error
 
-	// 上游渠道管理
+	// 上游渠道管理（含管理员全局公共共享渠道）
 	CreateUpstreamChannel(ctx context.Context, ch *model.UpstreamChannel) (*model.UpstreamChannel, error)
 	UpdateUpstreamChannel(ctx context.Context, ch *model.UpstreamChannel) error
 	DeleteUpstreamChannel(ctx context.Context, userID, channelID int64) error
 	GetUpstreamChannel(ctx context.Context, userID, channelID int64) (*model.UpstreamChannel, error)
+	// GetAccessibleUpstreamChannel 查询用户自有渠道或全站公共共享渠道（is_shared=1），供定时任务执行与 Key 绑定校验。
+	GetAccessibleUpstreamChannel(ctx context.Context, userID, channelID int64) (*model.UpstreamChannel, error)
 	ListUpstreamChannels(ctx context.Context, userID int64) ([]model.UpstreamChannel, error)
+	// ListAvailableChannelsForUser 返回用户自有渠道及全站公共共享渠道（供签发 ek_ Key 与创建定时任务下拉选择）。
+	ListAvailableChannelsForUser(ctx context.Context, userID int64) ([]model.UpstreamChannel, error)
 
-	// 网关专属 API Key 管理
+	// 网关专属 API Key 与每日熔断限额管理
 	CreateGatewayKey(ctx context.Context, key *model.GatewayKey) (*model.GatewayKey, error)
+	UpdateGatewayKeyLimits(ctx context.Context, userID, keyID int64, dailyTokenLimit int64, dailyRequestLimit int) error
 	GetGatewayKeyByID(ctx context.Context, userID, keyID int64) (*model.GatewayKey, error)
 	ListGatewayKeys(ctx context.Context, userID int64) ([]model.GatewayKey, error)
 	DeleteGatewayKey(ctx context.Context, userID, keyID int64) error
-	// LookupGatewayKey 通过 ek_ Key 的 SHA-256 哈希一次性联表查出所属 User 与 UpstreamChannel，并异步/顺带刷新 last_used_at。
+	// LookupGatewayKey 通过 ek_ Key 的 SHA-256 哈希一次性联表查出所属 User 与 UpstreamChannel，并顺带刷新 last_used_at。
 	LookupGatewayKey(ctx context.Context, keyHash string) (*model.User, *model.UpstreamChannel, int64, error)
+
+	// Token 用量统计与日熔断账本（usageDate 格式固定为 UTC "YYYY-MM-DD"）
+	RecordTokenUsage(ctx context.Context, usageDate string, userID, gatewayKeyID, channelID, promptTokens, completionTokens int64, requests int) error
+	GetKeyDailyUsage(ctx context.Context, usageDate string, gatewayKeyID int64) (totalTokens int64, requestCount int, err error)
+	GetUserSharedChannelDailyUsage(ctx context.Context, usageDate string, userID, channelID int64) (totalTokens int64, requestCount int, err error)
+	GetUserDailyUsage(ctx context.Context, usageDate string, userID int64) (model.DailyUsageSummary, error)
+	GetGlobalDailyUsage(ctx context.Context, usageDate string) (model.DailyUsageSummary, error)
+
+	// 主动消息推送渠道管理（Bark / Telegram / 飞书 / 企微 / Discord / Webhook）
+	CreateNotificationChannel(ctx context.Context, nc *model.NotificationChannel) (*model.NotificationChannel, error)
+	UpdateNotificationChannel(ctx context.Context, nc *model.NotificationChannel) error
+	GetNotificationChannel(ctx context.Context, userID, id int64) (*model.NotificationChannel, error)
+	ListNotificationChannels(ctx context.Context, userID int64) ([]model.NotificationChannel, error)
+	DeleteNotificationChannel(ctx context.Context, userID, id int64) error
 
 	// 用户级持久化沙箱环境变量管理（按 (user_id, key) 唯一索引幂等创建或覆盖更新）
 	UpsertUserSandboxEnv(ctx context.Context, env *model.SandboxEnvVar) (*model.SandboxEnvVar, error)

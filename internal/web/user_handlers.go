@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/crypto"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
@@ -13,16 +14,26 @@ import (
 )
 
 type channelPayload struct {
-	Name         string `json:"name"`
-	BaseURL      string `json:"base_url"`
-	APIKey       string `json:"api_key"`
-	DefaultModel string `json:"default_model"`
+	Name                  string `json:"name"`
+	Protocol              string `json:"protocol"`
+	BaseURL               string `json:"base_url"`
+	APIKey                string `json:"api_key"`
+	DefaultModel          string `json:"default_model"`
+	IsShared              bool   `json:"is_shared"`
+	SharedDailyTokenLimit int64  `json:"shared_daily_token_limit"`
 }
 
 type createKeyPayload struct {
-	Name      string `json:"name"`
-	ChannelID int64  `json:"channel_id"`
-	AgentID   string `json:"agent_id"`
+	Name              string `json:"name"`
+	ChannelID         int64  `json:"channel_id"`
+	AgentID           string `json:"agent_id"`
+	DailyTokenLimit   int64  `json:"daily_token_limit"`
+	DailyRequestLimit int    `json:"daily_request_limit"`
+}
+
+type updateKeyLimitsPayload struct {
+	DailyTokenLimit   int64 `json:"daily_token_limit"`
+	DailyRequestLimit int   `json:"daily_request_limit"`
 }
 
 type resetSandboxPayload struct {
@@ -37,6 +48,17 @@ type sandboxPolicyResponse struct {
 	MaxRetained      int `json:"max_retained"`
 }
 
+func normalizeChannelProtocol(raw string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	if p == "" {
+		return "openai", nil
+	}
+	if p != "openai" && p != "anthropic" {
+		return "", errors.New("不支持的上游协议格式，仅支持 openai 或 anthropic")
+	}
+	return p, nil
+}
+
 func (s *ConsoleServer) handleListChannels(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r.Context())
 	channels, err := s.repo.ListUpstreamChannels(r.Context(), user.ID)
@@ -47,7 +69,33 @@ func (s *ConsoleServer) handleListChannels(w http.ResponseWriter, r *http.Reques
 	if channels == nil {
 		channels = []model.UpstreamChannel{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"channels": channels})
+	for i := range channels {
+		if channels[i].Protocol == "" {
+			channels[i].Protocol = "openai"
+		}
+	}
+
+	sharedChannels := []model.UpstreamChannel{}
+	if avail, err := s.repo.ListAvailableChannelsForUser(r.Context(), user.ID); err == nil {
+		for _, ch := range avail {
+			if !ch.IsShared || ch.UserID == user.ID {
+				continue
+			}
+			if ch.Protocol == "" {
+				ch.Protocol = "openai"
+			}
+			// 对他人共享给全站的公共渠道彻底抹除上游地址与原密钥掩码，防止泄露管理员私有配置。
+			ch.BaseURL = ""
+			ch.EncryptedAPIKey = ""
+			ch.MaskedAPIKey = "管理员公共共享"
+			sharedChannels = append(sharedChannels, ch)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"channels":        channels,
+		"shared_channels": sharedChannels,
+	})
 }
 
 func (s *ConsoleServer) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +110,27 @@ func (s *ConsoleServer) handleCreateChannel(w http.ResponseWriter, r *http.Reque
 	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	apiKey := strings.TrimSpace(req.APIKey)
 	defaultModel := strings.TrimSpace(req.DefaultModel)
+	protocol, err := normalizeChannelProtocol(req.Protocol)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.SharedDailyTokenLimit < 0 {
+		writeError(w, http.StatusBadRequest, "公共共享每日 Token 上限不能为负数")
+		return
+	}
+
+	// 仅管理员允许将渠道设为公共共享；普通成员提交时直接拒绝以明确权限边界。
+	isShared := false
+	var sharedLimit int64
+	if req.IsShared {
+		if user.Role != model.RoleAdmin {
+			writeError(w, http.StatusForbidden, "仅管理员可设置公共共享渠道")
+			return
+		}
+		isShared = true
+		sharedLimit = req.SharedDailyTokenLimit
+	}
 
 	if name == "" || len([]rune(name)) > 64 {
 		writeError(w, http.StatusBadRequest, "渠道名称不能为空且不超过 64 个字符")
@@ -93,12 +162,15 @@ func (s *ConsoleServer) handleCreateChannel(w http.ResponseWriter, r *http.Reque
 	}
 
 	ch := &model.UpstreamChannel{
-		UserID:          user.ID,
-		Name:            name,
-		BaseURL:         baseURL,
-		EncryptedAPIKey: encrypted,
-		MaskedAPIKey:    crypto.MaskAPIKey(apiKey),
-		DefaultModel:    defaultModel,
+		UserID:                user.ID,
+		Name:                  name,
+		Protocol:              protocol,
+		BaseURL:               baseURL,
+		EncryptedAPIKey:       encrypted,
+		MaskedAPIKey:          crypto.MaskAPIKey(apiKey),
+		DefaultModel:          defaultModel,
+		IsShared:              isShared,
+		SharedDailyTokenLimit: sharedLimit,
 	}
 
 	created, err := s.repo.CreateUpstreamChannel(r.Context(), ch)
@@ -142,6 +214,26 @@ func (s *ConsoleServer) handleUpdateChannel(w http.ResponseWriter, r *http.Reque
 	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	apiKey := strings.TrimSpace(req.APIKey)
 	defaultModel := strings.TrimSpace(req.DefaultModel)
+	protocol, err := normalizeChannelProtocol(req.Protocol)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.SharedDailyTokenLimit < 0 {
+		writeError(w, http.StatusBadRequest, "公共共享每日 Token 上限不能为负数")
+		return
+	}
+
+	isShared := false
+	var sharedLimit int64
+	if req.IsShared {
+		if user.Role != model.RoleAdmin {
+			writeError(w, http.StatusForbidden, "仅管理员可设置公共共享渠道")
+			return
+		}
+		isShared = true
+		sharedLimit = req.SharedDailyTokenLimit
+	}
 
 	if name == "" || len([]rune(name)) > 64 {
 		writeError(w, http.StatusBadRequest, "渠道名称不能为空且不超过 64 个字符")
@@ -161,8 +253,11 @@ func (s *ConsoleServer) handleUpdateChannel(w http.ResponseWriter, r *http.Reque
 	}
 
 	existing.Name = name
+	existing.Protocol = protocol
 	existing.BaseURL = baseURL
 	existing.DefaultModel = defaultModel
+	existing.IsShared = isShared
+	existing.SharedDailyTokenLimit = sharedLimit
 
 	// 修改渠道时若未填写新的 api_key，则保留已加密存储的原密钥不变。
 	if apiKey != "" {
@@ -218,26 +313,31 @@ func (s *ConsoleServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		keys = []model.GatewayKey{}
 	}
 
-	// 若底层仓储未联表填充渠道名称或 Agent 名称，则在此补全以便前端展示。
-	needChannelNames := false
+	// 若底层仓储未联表填充渠道名称、共享状态或 Agent 名称，则在此补全以便前端展示。
+	needChannelInfo := false
 	needAgentNames := false
 	for i := range keys {
-		if keys[i].ChannelName == "" {
-			needChannelNames = true
+		if keys[i].ChannelName == "" || !keys[i].ChannelIsShared {
+			needChannelInfo = true
 		}
 		if keys[i].AgentID != "" && keys[i].AgentName == "" {
 			needAgentNames = true
 		}
 	}
-	if needChannelNames {
-		if channels, err := s.repo.ListUpstreamChannels(r.Context(), user.ID); err == nil {
-			byID := make(map[int64]string, len(channels))
+	if needChannelInfo {
+		if channels, err := s.repo.ListAvailableChannelsForUser(r.Context(), user.ID); err == nil {
+			byID := make(map[int64]model.UpstreamChannel, len(channels))
 			for _, ch := range channels {
-				byID[ch.ID] = ch.Name
+				byID[ch.ID] = ch
 			}
 			for i := range keys {
-				if keys[i].ChannelName == "" {
-					keys[i].ChannelName = byID[keys[i].ChannelID]
+				if ch, ok := byID[keys[i].ChannelID]; ok {
+					if keys[i].ChannelName == "" {
+						keys[i].ChannelName = ch.Name
+					}
+					if ch.IsShared {
+						keys[i].ChannelIsShared = true
+					}
 				}
 			}
 		}
@@ -256,7 +356,16 @@ func (s *ConsoleServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
+	today := time.Now().UTC().Format("2006-01-02")
+	todayUsage, _ := s.repo.GetUserDailyUsage(r.Context(), today, user.ID)
+	if todayUsage.Date == "" {
+		todayUsage.Date = today
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"keys":        keys,
+		"today_usage": todayUsage,
+	})
 }
 
 func (s *ConsoleServer) handleCreateKey(w http.ResponseWriter, r *http.Request) {
@@ -276,11 +385,15 @@ func (s *ConsoleServer) handleCreateKey(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "请选择要绑定的上游渠道")
 		return
 	}
+	if req.DailyTokenLimit < 0 || req.DailyRequestLimit < 0 {
+		writeError(w, http.StatusBadRequest, "每日 Token 上限和每日调用次数上限不能为负数")
+		return
+	}
 
-	ch, err := s.repo.GetUpstreamChannel(r.Context(), user.ID, req.ChannelID)
+	ch, err := s.repo.GetAccessibleUpstreamChannel(r.Context(), user.ID, req.ChannelID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "指定的上游渠道不存在")
+			writeError(w, http.StatusNotFound, "指定的上游渠道不存在或无权使用")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "校验上游渠道失败")
@@ -309,14 +422,17 @@ func (s *ConsoleServer) handleCreateKey(w http.ResponseWriter, r *http.Request) 
 	}
 
 	created, err := s.repo.CreateGatewayKey(r.Context(), &model.GatewayKey{
-		UserID:      user.ID,
-		ChannelID:   ch.ID,
-		ChannelName: ch.Name,
-		AgentID:     agentID,
-		AgentName:   agentName,
-		Name:        name,
-		KeyPrefix:   prefix,
-		KeyHash:     hash,
+		UserID:            user.ID,
+		ChannelID:         ch.ID,
+		ChannelName:       ch.Name,
+		ChannelIsShared:   ch.IsShared,
+		AgentID:           agentID,
+		AgentName:         agentName,
+		Name:              name,
+		KeyPrefix:         prefix,
+		KeyHash:           hash,
+		DailyTokenLimit:   req.DailyTokenLimit,
+		DailyRequestLimit: req.DailyRequestLimit,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "保存网关密钥失败")
@@ -324,6 +440,9 @@ func (s *ConsoleServer) handleCreateKey(w http.ResponseWriter, r *http.Request) 
 	}
 	if created.ChannelName == "" {
 		created.ChannelName = ch.Name
+	}
+	if ch.IsShared {
+		created.ChannelIsShared = true
 	}
 	if created.AgentID != "" && created.AgentName == "" {
 		created.AgentName = agentName
@@ -334,6 +453,52 @@ func (s *ConsoleServer) handleCreateKey(w http.ResponseWriter, r *http.Request) 
 		"key":       created,
 		"plain_key": plainKey,
 	})
+}
+
+func (s *ConsoleServer) handleUpdateKeyLimits(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r.Context())
+	id, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var req updateKeyLimitsPayload
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.DailyTokenLimit < 0 || req.DailyRequestLimit < 0 {
+		writeError(w, http.StatusBadRequest, "每日 Token 上限和每日调用次数上限不能为负数")
+		return
+	}
+
+	if err := s.repo.UpdateGatewayKeyLimits(r.Context(), user.ID, id, req.DailyTokenLimit, req.DailyRequestLimit); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "网关密钥不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "更新网关密钥限额失败")
+		return
+	}
+
+	updated, err := s.repo.GetGatewayKeyByID(r.Context(), user.ID, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "网关密钥不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "读取更新后的网关密钥失败")
+		return
+	}
+	if updated.ChannelName == "" {
+		if ch, cErr := s.repo.GetAccessibleUpstreamChannel(r.Context(), user.ID, updated.ChannelID); cErr == nil {
+			updated.ChannelName = ch.Name
+			updated.ChannelIsShared = ch.IsShared
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"key": updated})
 }
 
 func (s *ConsoleServer) handleDeleteKey(w http.ResponseWriter, r *http.Request) {

@@ -105,6 +105,7 @@ func (s *Server) handleAgentAutomationsCreate(w http.ResponseWriter, r *http.Req
 		SandboxID       string                  `json:"sandbox_id"`
 		Prompt          string                  `json:"prompt"`
 		Status          string                  `json:"status"`
+		NotifyPolicy    string                  `json:"notify_policy"`
 		Target          *openAIAutomationTarget `json:"target"`
 	}
 	if err := json.Unmarshal(rawBody, &req); err != nil {
@@ -160,6 +161,7 @@ func (s *Server) handleAgentAutomationsCreate(w http.ResponseWriter, r *http.Req
 		SandboxID:       req.SandboxID,
 		Prompt:          req.Prompt,
 		Status:          req.Status,
+		NotifyPolicy:    req.NotifyPolicy,
 		CreatedByTool:   false,
 	}, time.Now().UTC())
 	if err != nil {
@@ -232,6 +234,7 @@ func (s *Server) handleAgentAutomationsUpdate(w http.ResponseWriter, r *http.Req
 		SandboxID       *string                 `json:"sandbox_id"`
 		Prompt          *string                 `json:"prompt"`
 		Status          *string                 `json:"status"`
+		NotifyPolicy    *string                 `json:"notify_policy"`
 		Target          *openAIAutomationTarget `json:"target"`
 	}
 	if err := json.Unmarshal(rawBody, &req); err != nil {
@@ -252,6 +255,7 @@ func (s *Server) handleAgentAutomationsUpdate(w http.ResponseWriter, r *http.Req
 		SandboxID:       req.SandboxID,
 		Prompt:          req.Prompt,
 		Status:          req.Status,
+		NotifyPolicy:    req.NotifyPolicy,
 	}
 
 	if req.Target != nil {

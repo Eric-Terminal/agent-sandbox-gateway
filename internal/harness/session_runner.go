@@ -270,7 +270,7 @@ func (s *Server) runAgentSessionTurn(
 ) {
 	sbxSess := newSandboxSessionWithSkills(s, auth.User, sess.SandboxID, skills)
 	sbxSess.bindAutomationContext(auth.Channel.ID, sess.AgentID)
-	trk := s.beginCallTrack(auth.User.ID, "agent_session", sess.Model, true, sbxSess)
+	ctx, trk := s.beginTrackedCall(ctx, auth, "agent_session", sess.Model, true, sbxSess)
 	defer trk.Finish(ctx)
 
 	saveSessionState := func(status model.AgentSessionStatus) {

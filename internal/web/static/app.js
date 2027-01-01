@@ -8,8 +8,6 @@
     pendingInviteCode: "",
     authMode: "login",
     activeTab: "channels",
-    channels: [],
-    keys: [],
     sandboxes: [],
     sandboxPolicy: null,
     confirmCallback: null,
@@ -96,6 +94,11 @@
     if (diffSec < 3600 && diffSec >= 0) return `${Math.floor(diffSec / 60)} 分钟前`;
     if (diffSec < 86400 && diffSec >= 0) return `${Math.floor(diffSec / 3600)} 小时前`;
     return formatDateTime(iso);
+  }
+
+  function formatTokens(n) {
+    const v = Math.max(0, Math.floor(Number(n || 0)));
+    return Number.isFinite(v) ? v.toLocaleString("en-US") : "0";
   }
 
   function formatDateTime(iso) {
@@ -284,10 +287,10 @@
       $(`panel-${name}`).classList.toggle("hidden", name !== tab);
     });
     if (prev === "overview" && tab !== "overview") window.ASGOverviewPanel?.leave();
-    if (tab === "channels") loadChannelsAndKeys();
+    if (tab === "channels") window.ASGChannelsKeysPanel?.load();
     else if (tab === "sandboxes") { loadSandboxes(); window.ASGEnvPanel?.load(); }
     else if (tab === "agents") window.ASGFilesAgentsPanel?.load();
-    else if (tab === "automations") window.ASGAutomationsPanel?.load();
+    else if (tab === "automations") { window.ASGAutomationsPanel?.load(); window.ASGNotificationsPanel?.load(); }
     else if (tab === "overview") window.ASGOverviewPanel?.load();
     else if (tab === "admin") window.ASGAdminPanel?.load();
   }
@@ -346,220 +349,18 @@
   async function handleLogout() {
     try { await apiRequest("POST", "/api/auth/logout"); } catch (_) {}
     state.user = null;
-    state.channels = [];
-    state.keys = [];
     state.sandboxes = [];
     state.sandboxPolicy = null;
+    window.ASGChannelsKeysPanel?.reset();
     window.ASGSecurity?.reset();
     window.ASGEnvPanel?.reset();
     window.ASGFilesAgentsPanel?.reset();
     window.ASGAutomationsPanel?.reset();
+    window.ASGNotificationsPanel?.reset();
     window.ASGOverviewPanel?.reset();
     window.ASGAdminPanel?.reset();
     await enterAuthView();
     showToast("已退出登录");
-  }
-
-  // ===== 托管的原 API 与中转 API Key =====
-  async function loadChannelsAndKeys() {
-    try {
-      const [chData, keyData] = await Promise.all([
-        apiRequest("GET", "/api/channels"),
-        apiRequest("GET", "/api/keys"),
-      ]);
-      state.channels = chData.channels || [];
-      state.keys = keyData.keys || [];
-      renderChannels();
-      renderKeys();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  }
-
-  function renderChannels() {
-    const container = $("channels-container");
-    if (state.channels.length === 0) {
-      container.innerHTML = `<div class="empty-state">还没有托管任何原 API。点击右上角「添加原 API」，填入你原本在用的服务地址和 Key。</div>`;
-      return;
-    }
-    container.innerHTML = state.channels.map((ch) => {
-      const modelBadge = ch.default_model ? `<span class="badge badge-neutral mono">${escapeHTML(ch.default_model)}</span>` : "";
-      return `
-        <div class="row-item">
-          <div class="row-main">
-            <div class="row-title-line">
-              <span class="row-title">${escapeHTML(ch.name)}</span>
-              ${modelBadge}
-            </div>
-            <div class="row-meta">
-              <span class="code-chip">${escapeHTML(ch.base_url)}</span>
-              <span class="code-chip">${escapeHTML(ch.masked_api_key)}</span>
-            </div>
-          </div>
-          <div class="row-actions">
-            <button type="button" class="btn btn-secondary btn-sm js-edit-channel" data-id="${ch.id}">编辑</button>
-            <button type="button" class="btn btn-danger-outline btn-sm js-del-channel" data-id="${ch.id}">删除</button>
-          </div>
-        </div>`;
-    }).join("");
-
-    container.querySelectorAll(".js-edit-channel").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const ch = state.channels.find((c) => String(c.id) === btn.dataset.id);
-        if (ch) openChannelModal(ch);
-      });
-    });
-    container.querySelectorAll(".js-del-channel").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const ch = state.channels.find((c) => String(c.id) === btn.dataset.id);
-        if (!ch) return;
-        openConfirm({
-          title: "删除原 API",
-          desc: `确定删除「${ch.name}」？删除后，绑定它的中转 API Key 将无法继续转发请求。`,
-          okText: "确认删除",
-          onConfirm: async () => {
-            await apiRequest("DELETE", `/api/channels/${ch.id}`);
-            showToast("原 API 已删除", "success");
-            await loadChannelsAndKeys();
-          },
-        });
-      });
-    });
-  }
-
-  function openChannelModal(channel) {
-    hideError("channel-form-error");
-    const isEdit = Boolean(channel);
-    $("modal-channel-title").textContent = isEdit ? "编辑原 API" : "添加原 API";
-    $("btn-save-channel").textContent = "保存";
-    $("channel-id").value = isEdit ? String(channel.id) : "";
-    $("channel-name").value = isEdit ? channel.name : "";
-    $("channel-base-url").value = isEdit ? channel.base_url : "";
-    $("channel-api-key").value = "";
-    $("channel-api-key").required = !isEdit;
-    $("channel-api-key").placeholder = isEdit ? "留空则保留原 Key 不变" : "sk-...";
-    $("channel-key-hint").classList.toggle("hidden", !isEdit);
-    $("channel-default-model").value = isEdit ? channel.default_model || "" : "";
-    openModal("modal-channel");
-    $("channel-name").focus();
-  }
-
-  async function handleChannelSubmit(e) {
-    e.preventDefault();
-    hideError("channel-form-error");
-    const id = $("channel-id").value.trim();
-    const payload = {
-      name: $("channel-name").value.trim(),
-      base_url: $("channel-base-url").value.trim(),
-      api_key: $("channel-api-key").value.trim(),
-      default_model: $("channel-default-model").value.trim(),
-    };
-    const btn = $("btn-save-channel");
-    btn.disabled = true;
-    try {
-      if (id) {
-        await apiRequest("PUT", `/api/channels/${id}`, payload);
-        showToast("原 API 已更新", "success");
-      } else {
-        await apiRequest("POST", "/api/channels", payload);
-        showToast("原 API 已添加", "success");
-      }
-      closeAllModals();
-      await loadChannelsAndKeys();
-    } catch (err) {
-      showError("channel-form-error", err.message);
-    } finally {
-      btn.disabled = false;
-    }
-  }
-
-  function renderKeys() {
-    const container = $("keys-container");
-    if (state.keys.length === 0) {
-      container.innerHTML = `<div class="empty-state">还没有生成 API Key。先在上面添加一个原 API，再点击「生成 API Key」给聊天软件用。</div>`;
-      return;
-    }
-    container.innerHTML = state.keys.map((k) => {
-      const lastUsed = k.last_used_at ? `最近使用 ${formatTime(k.last_used_at)}` : "尚未使用";
-      const agentBadge = k.agent_id
-        ? `<span class="badge badge-accent" title="${escapeHTML(k.agent_id)}">Agent: ${escapeHTML(k.agent_name || k.agent_id)}</span>`
-        : "";
-      return `
-        <div class="row-item">
-          <div class="row-main">
-            <div class="row-title-line">
-              <span class="row-title">${escapeHTML(k.name)}</span>
-              <span class="badge badge-info">${escapeHTML(k.channel_name || `原 API #${k.channel_id}`)}</span>
-              ${agentBadge}
-            </div>
-            <div class="row-meta">
-              <span class="code-chip">${escapeHTML(k.key_prefix)}</span>
-              <span>${escapeHTML(lastUsed)}</span>
-              <span>创建于 ${escapeHTML(formatTime(k.created_at))}</span>
-            </div>
-          </div>
-          <div class="row-actions">
-            <button type="button" class="btn btn-danger-outline btn-sm js-del-key" data-id="${k.id}">删除</button>
-          </div>
-        </div>`;
-    }).join("");
-
-    container.querySelectorAll(".js-del-key").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const keyItem = state.keys.find((k) => String(k.id) === btn.dataset.id);
-        if (!keyItem) return;
-        openConfirm({
-          title: "删除 API Key",
-          desc: `确定删除 API Key「${keyItem.name}」(${keyItem.key_prefix})？删除后，填了这个 Key 的客户端将立刻无法继续请求。`,
-          okText: "确认删除",
-          onConfirm: async () => {
-            await apiRequest("DELETE", `/api/keys/${keyItem.id}`);
-            showToast("API Key 已删除", "success");
-            await loadChannelsAndKeys();
-          },
-        });
-      });
-    });
-  }
-
-  async function openCreateKeyModal() {
-    if (state.channels.length === 0) {
-      showToast("请先在上方至少添加一个原 API", "error");
-      return;
-    }
-    hideError("key-form-error");
-    $("key-name").value = "";
-    $("key-channel-id").innerHTML = state.channels
-      .map((ch) => `<option value="${ch.id}">${escapeHTML(ch.name)} (${escapeHTML(ch.base_url)})</option>`)
-      .join("");
-    await window.ASGFilesAgentsPanel?.populateKeyAgentSelect();
-    openModal("modal-create-key");
-    $("key-name").focus();
-  }
-
-  async function handleCreateKeySubmit(e) {
-    e.preventDefault();
-    hideError("key-form-error");
-    const name = $("key-name").value.trim();
-    const channelID = Number($("key-channel-id").value);
-    const agentID = ($("key-agent-id")?.value || "").trim();
-    const payload = { name, channel_id: channelID };
-    if (agentID) payload.agent_id = agentID;
-    const btn = $("btn-submit-key");
-    btn.disabled = true;
-    try {
-      const data = await apiRequest("POST", "/api/keys", payload);
-      closeAllModals();
-      await loadChannelsAndKeys();
-      $("reveal-base-url").textContent = getOpenAIBaseURL();
-      $("reveal-plain-key").textContent = data.plain_key;
-      $("reveal-channel-name").textContent = data.key?.channel_name || `#${channelID}`;
-      openModal("modal-key-reveal");
-    } catch (err) {
-      showError("key-form-error", err.message);
-    } finally {
-      btn.disabled = false;
-    }
   }
 
   // ===== 我的沙箱 =====
@@ -704,10 +505,6 @@
       btn.addEventListener("click", () => selectTab(btn.dataset.tab));
     });
     $("btn-copy-base-url").addEventListener("click", () => copyText(getOpenAIBaseURL(), "已复制中转接口地址"));
-    $("btn-new-channel").addEventListener("click", () => openChannelModal(null));
-    $("form-channel").addEventListener("submit", handleChannelSubmit);
-    $("btn-new-key").addEventListener("click", openCreateKeyModal);
-    $("form-create-key").addEventListener("submit", handleCreateKeySubmit);
     $("btn-copy-reveal-url").addEventListener("click", () => copyText($("reveal-base-url").textContent, "已复制接口地址"));
     $("btn-copy-reveal-key").addEventListener("click", () => copyText($("reveal-plain-key").textContent, "已复制 API Key"));
     $("btn-refresh-sandboxes").addEventListener("click", () => loadSandboxes());
@@ -740,12 +537,14 @@
     showToast,
     formatTime,
     formatDateTime,
+    formatTokens,
     openModal,
     closeAllModals,
     openConfirm,
     showError,
     hideError,
     copyText,
+    getOpenAIBaseURL,
     completeLogin,
     getCurrentUser: () => state.user,
     updateCurrentUser,

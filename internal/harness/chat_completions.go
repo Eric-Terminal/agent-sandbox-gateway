@@ -328,8 +328,7 @@ func (s *Server) serveChatCompletionsStream(
 	sbxSess *sandboxSession,
 	sandboxEnv []string,
 ) {
-	ctx := r.Context()
-	trk := s.beginCallTrack(auth.User.ID, "chat_completions", req.Model, true, sbxSess)
+	ctx, trk := s.beginTrackedCall(r.Context(), auth, "chat_completions", req.Model, true, sbxSess)
 	defer trk.Finish(ctx)
 	publicBaseURL := s.resolvePublicBaseURL(r)
 	if bid := sbxSess.BoundSandboxID(); bid != "" {
@@ -590,8 +589,7 @@ func (s *Server) serveChatCompletionsNonStream(
 	sbxSess *sandboxSession,
 	sandboxEnv []string,
 ) {
-	ctx := r.Context()
-	trk := s.beginCallTrack(auth.User.ID, "chat_completions", req.Model, false, sbxSess)
+	ctx, trk := s.beginTrackedCall(r.Context(), auth, "chat_completions", req.Model, false, sbxSess)
 	defer trk.Finish(ctx)
 	fail := func(status int, errType, code, msg string) {
 		trk.MarkError()

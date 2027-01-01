@@ -11,11 +11,15 @@ import (
 
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/config"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/crypto"
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/netguard"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/sandbox"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/telemetry"
 )
+
+// AutomationNotifyFunc 定义定时任务执行完成或失败后的主动消息推送回调函数签名。
+type AutomationNotifyFunc func(ctx context.Context, auto model.AgentAutomation, inv model.AutomationInvocation)
 
 // Server 聚合数据面协议处理所需的配置、存储、沙箱调度、密钥库、安全出站路由与异步任务管理器。
 type Server struct {
@@ -25,13 +29,24 @@ type Server struct {
 	vault     *crypto.Vault
 	netRouter netguard.Router
 
-	bgMu         sync.Mutex
-	bgCancels    map[string]context.CancelFunc
-	bgWg         sync.WaitGroup
-	autoMu       sync.Mutex
-	runningAutos map[string]bool
-	sessions     *sessionHub
-	telemetry    atomic.Pointer[telemetry.Collector]
+	bgMu               sync.Mutex
+	bgCancels          map[string]context.CancelFunc
+	bgWg               sync.WaitGroup
+	autoMu             sync.Mutex
+	runningAutos       map[string]bool
+	sessions           *sessionHub
+	telemetry          atomic.Pointer[telemetry.Collector]
+	automationNotifier atomic.Pointer[AutomationNotifyFunc]
+}
+
+// SetAutomationNotifier 注入定时任务执行完成或失败后的主动推送回调钩子。
+func (s *Server) SetAutomationNotifier(fn func(ctx context.Context, auto model.AgentAutomation, inv model.AutomationInvocation)) {
+	if fn == nil {
+		s.automationNotifier.Store(nil)
+		return
+	}
+	wrapped := AutomationNotifyFunc(fn)
+	s.automationNotifier.Store(&wrapped)
 }
 
 // NewServer 构造数据面协议引擎并对缺失的 Harness 阈值配置应用安全默认值。
@@ -99,6 +114,10 @@ func (s *Server) Close() {
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/chat/completions", withCORS(s.handleChatCompletions))
 	mux.HandleFunc("OPTIONS /v1/chat/completions", withCORS(nil))
+
+	// 原生 Anthropic Messages API
+	mux.HandleFunc("POST /v1/messages", withCORS(s.handleAnthropicMessages))
+	mux.HandleFunc("OPTIONS /v1/messages", withCORS(nil))
 
 	mux.HandleFunc("POST /v1/responses", withCORS(s.handleResponses))
 	mux.HandleFunc("OPTIONS /v1/responses", withCORS(nil))
@@ -177,6 +196,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /artifacts/{token}/{path...}", withCORS(s.handleArtifactDownload))
 	mux.HandleFunc("OPTIONS /artifacts/{token}/{path...}", withCORS(nil))
+	mux.HandleFunc("GET /preview/{token}/{path...}", withCORS(s.handleArtifactPreview))
+	mux.HandleFunc("OPTIONS /preview/{token}/{path...}", withCORS(nil))
 }
 
 // withCORS 允许各类浏览器端与桌面端聊天客户端跨域调用数据面接口。
@@ -184,7 +205,7 @@ func withCORS(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, X-Sandbox-ID, X-Sandbox-Env, Accept, Last-Event-ID")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, Anthropic-Version, X-Sandbox-ID, X-Sandbox-Env, Accept, Last-Event-ID")
 		w.Header().Set("Access-Control-Expose-Headers", "X-Sandbox-ID")
 		w.Header().Set("Access-Control-Max-Age", "86400")
 

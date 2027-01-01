@@ -277,7 +277,25 @@ func (s *Server) runAutomationUnattended(
 			latest.Status = model.AutomationCompleted
 			latest.NextRunAt = nil
 		}
-		_, _ = s.repo.UpdateAutomation(dbCtx, latest)
+		savedAuto, _ := s.repo.UpdateAutomation(dbCtx, latest)
+
+		if status == "completed" || status == "failed" {
+			if fnPtr := s.automationNotifier.Load(); fnPtr != nil && *fnPtr != nil {
+				notifyFn := *fnPtr
+				autoSnap := *latest
+				if savedAuto != nil {
+					autoSnap = *savedAuto
+				}
+				invSnap := inv
+				s.bgWg.Add(1)
+				go func() {
+					defer s.bgWg.Done()
+					nCtx, nCancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer nCancel()
+					notifyFn(nCtx, autoSnap, invSnap)
+				}()
+			}
+		}
 	}
 
 	user, err := s.repo.GetUserByID(runCtx, auto.UserID)
@@ -290,9 +308,13 @@ func (s *Server) runAutomationUnattended(
 		return
 	}
 
-	channel, err := s.repo.GetUpstreamChannel(runCtx, user.ID, auto.ChannelID)
+	channel, err := s.repo.GetAccessibleUpstreamChannel(runCtx, user.ID, auto.ChannelID)
 	if err != nil {
 		finalize("failed", "", "", auto.SandboxID, "", "读取绑定的原 API 渠道失败: "+err.Error(), false)
+		return
+	}
+	if quotaErr := s.checkUsageQuotas(runCtx, user, channel, nil); quotaErr != nil {
+		finalize("failed", "", "", auto.SandboxID, "", quotaErr.Message, false)
 		return
 	}
 	if strings.TrimSpace(channel.BaseURL) == "" {

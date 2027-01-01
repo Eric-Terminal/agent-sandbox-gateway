@@ -24,6 +24,7 @@ type mockRepo struct {
 	nextKeyID            int64
 	nextEnvID            int64
 	nextPasskeyID        int64
+	nextNotifyID         int64
 	forceBootstrapClosed bool
 	users                map[int64]*model.User
 	invites              map[int64]*model.InviteCode
@@ -39,6 +40,8 @@ type mockRepo struct {
 	totps                map[int64]*model.UserTOTP
 	passkeys             map[int64]*model.UserPasskey
 	recoveryCodes        map[int64]map[string]bool // userID -> codeHash -> used
+	notifications        map[int64]*model.NotificationChannel
+	dailyUsage           map[string]model.DailyUsageSummary
 }
 
 type mockSession struct {
@@ -54,6 +57,7 @@ func newMockRepo() *mockRepo {
 		nextKeyID:     1,
 		nextEnvID:     1,
 		nextPasskeyID: 1,
+		nextNotifyID:  1,
 		users:         make(map[int64]*model.User),
 		invites:      make(map[int64]*model.InviteCode),
 		sessions:     make(map[string]mockSession),
@@ -68,6 +72,8 @@ func newMockRepo() *mockRepo {
 		totps:         make(map[int64]*model.UserTOTP),
 		passkeys:      make(map[int64]*model.UserPasskey),
 		recoveryCodes: make(map[int64]map[string]bool),
+		notifications: make(map[int64]*model.NotificationChannel),
+		dailyUsage:    make(map[string]model.DailyUsageSummary),
 	}
 }
 

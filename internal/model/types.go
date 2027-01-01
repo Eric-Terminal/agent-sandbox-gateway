@@ -73,32 +73,43 @@ type InviteCode struct {
 	CreatedAt              time.Time  `json:"created_at"`
 }
 
-// UpstreamChannel 表示用户自行配置的第三方或官方大模型上游渠道（API Key 经 AES-256-GCM 加密存储）。
+// UpstreamChannel 表示用户自行配置或管理员全局共享的大模型上游渠道（API Key 经 AES-256-GCM 加密存储）。
 type UpstreamChannel struct {
-	ID              int64     `json:"id"`
-	UserID          int64     `json:"user_id"`
-	Name            string    `json:"name"`
-	BaseURL         string    `json:"base_url"`
-	EncryptedAPIKey string    `json:"-"`
-	MaskedAPIKey    string    `json:"masked_api_key"`
-	DefaultModel    string    `json:"default_model"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                    int64     `json:"id"`
+	UserID                int64     `json:"user_id"`
+	Name                  string    `json:"name"`
+	Protocol              string    `json:"protocol"` // openai (默认) | anthropic
+	BaseURL               string    `json:"base_url"`
+	EncryptedAPIKey       string    `json:"-"`
+	MaskedAPIKey          string    `json:"masked_api_key"`
+	DefaultModel          string    `json:"default_model"`
+	IsShared              bool      `json:"is_shared"`
+	SharedDailyTokenLimit int64     `json:"shared_daily_token_limit"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
-// GatewayKey 表示网关签发给客户端填写的 ek_ 凭证（仅存 SHA-256 哈希，不存明文，可选绑定默认 Agent 蓝图）。
+// GatewayKey 表示网关签发给客户端填写的 ek_ 凭证（仅存 SHA-256 哈希，不存明文，支持绑定默认 Agent 与每日用量熔断上限）。
 type GatewayKey struct {
-	ID          int64      `json:"id"`
-	UserID      int64      `json:"user_id"`
-	ChannelID   int64      `json:"channel_id"`
-	ChannelName string     `json:"channel_name,omitempty"`
-	AgentID     string     `json:"agent_id,omitempty"`
-	AgentName   string     `json:"agent_name,omitempty"`
-	Name        string     `json:"name"`
-	KeyPrefix   string     `json:"key_prefix"`
-	KeyHash     string     `json:"-"`
-	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID                    int64      `json:"id"`
+	UserID                int64      `json:"user_id"`
+	ChannelID             int64      `json:"channel_id"`
+	ChannelName           string     `json:"channel_name,omitempty"`
+	ChannelIsShared       bool       `json:"channel_is_shared,omitempty"`
+	AgentID               string     `json:"agent_id,omitempty"`
+	AgentName             string     `json:"agent_name,omitempty"`
+	Name                  string     `json:"name"`
+	KeyPrefix             string     `json:"key_prefix"`
+	KeyHash               string     `json:"-"`
+	DailyTokenLimit       int64      `json:"daily_token_limit"`
+	DailyRequestLimit     int        `json:"daily_request_limit"`
+	TodayTokens           int64      `json:"today_tokens"`
+	TodayRequests         int        `json:"today_requests"`
+	TotalPromptTokens     int64      `json:"total_prompt_tokens"`
+	TotalCompletionTokens int64      `json:"total_completion_tokens"`
+	TotalRequests         int64      `json:"total_requests"`
+	LastUsedAt            *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt             time.Time  `json:"created_at"`
 }
 
 // SandboxEnvVar 表示用户在 Web 控制台预设的持久化沙箱环境变量（值经 AES-256-GCM 加密落盘，仅在沙箱命令执行时动态注入）。
@@ -119,6 +130,8 @@ type ResolvedAuth struct {
 	Channel             UpstreamChannel
 	GatewayKeyID        int64
 	DefaultAgentID      string
+	DailyTokenLimit     int64
+	DailyRequestLimit   int
 	PlainUpstreamAPIKey string
 }
 
@@ -330,6 +343,7 @@ type AgentAutomation struct {
 	LastRunAt       *time.Time             `json:"last_run_at,omitempty"`
 	LastStatus      string                 `json:"last_status,omitempty"`
 	LastError       string                 `json:"last_error,omitempty"`
+	NotifyPolicy    string                 `json:"notify_policy"` // always | on_failure | never
 	CreatedByTool   bool                   `json:"created_by_tool"`
 	CreatedAt       time.Time              `json:"created_at"`
 	UpdatedAt       time.Time              `json:"updated_at"`
@@ -349,4 +363,39 @@ type AutomationInvocation struct {
 	ErrorText     string     `json:"error_text,omitempty"`
 	StartedAt     time.Time  `json:"started_at"`
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+}
+
+// DailyUsageSummary 汇总单日（UTC YYYY-MM-DD）的 Token 消耗与调用次数。
+type DailyUsageSummary struct {
+	Date             string `json:"date"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+	RequestCount     int    `json:"request_count"`
+}
+
+type NotificationProvider string
+
+const (
+	NotifyBark     NotificationProvider = "bark"
+	NotifyTelegram NotificationProvider = "telegram"
+	NotifyFeishu   NotificationProvider = "feishu"
+	NotifyWeCom    NotificationProvider = "wecom"
+	NotifyDiscord  NotificationProvider = "discord"
+	NotifyWebhook  NotificationProvider = "webhook"
+)
+
+// NotificationChannel 保存用户的主动推送渠道（EncryptedConfigJSON 经 AES-256-GCM 加密，用于定时任务完成或告警推送）。
+type NotificationChannel struct {
+	ID                  int64                `json:"id"`
+	UserID              int64                `json:"user_id"`
+	Name                string               `json:"name"`
+	Provider            NotificationProvider `json:"provider"`
+	EncryptedConfigJSON string               `json:"-"`
+	MaskedTarget        string               `json:"masked_target"`
+	Enabled             bool                 `json:"enabled"`
+	OnSuccess           bool                 `json:"on_success"`
+	OnFailure           bool                 `json:"on_failure"`
+	CreatedAt           time.Time            `json:"created_at"`
+	UpdatedAt           time.Time            `json:"updated_at"`
 }

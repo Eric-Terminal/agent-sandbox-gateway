@@ -167,6 +167,12 @@ func (s *ConsoleServer) handleAdminOverview(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	today := time.Now().UTC().Format("2006-01-02")
+	todayUsage, _ := s.repo.GetGlobalDailyUsage(ctx, today)
+	if todayUsage.Date == "" {
+		todayUsage.Date = today
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"generated_at":  time.Now().UTC().Format(time.RFC3339),
 		"users":         usersSummary,
@@ -174,6 +180,7 @@ func (s *ConsoleServer) handleAdminOverview(w http.ResponseWriter, r *http.Reque
 		"host":          host,
 		"services":      services,
 		"counters":      counters,
+		"today_usage":   todayUsage,
 		"recent_calls":  recentCalls,
 		"recent_egress": recentEgress,
 	})

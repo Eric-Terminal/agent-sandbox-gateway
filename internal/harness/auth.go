@@ -138,11 +138,21 @@ func (s *Server) authenticate(r *http.Request) (*model.ResolvedAuth, *authError)
 		plainUpstreamKey = decrypted
 	}
 
+	var gwKey *model.GatewayKey
 	defaultAgentID := ""
+	var dailyTokenLimit int64
+	var dailyRequestLimit int
 	if keyID > 0 {
-		if gwKey, err := s.repo.GetGatewayKeyByID(r.Context(), user.ID, keyID); err == nil && gwKey != nil {
-			defaultAgentID = strings.TrimSpace(gwKey.AgentID)
+		if k, err := s.repo.GetGatewayKeyByID(r.Context(), user.ID, keyID); err == nil && k != nil {
+			gwKey = k
+			defaultAgentID = strings.TrimSpace(k.AgentID)
+			dailyTokenLimit = k.DailyTokenLimit
+			dailyRequestLimit = k.DailyRequestLimit
 		}
+	}
+
+	if quotaErr := s.checkUsageQuotas(r.Context(), user, channel, gwKey); quotaErr != nil {
+		return nil, quotaErr
 	}
 
 	return &model.ResolvedAuth{
@@ -150,6 +160,8 @@ func (s *Server) authenticate(r *http.Request) (*model.ResolvedAuth, *authError)
 		Channel:             *channel,
 		GatewayKeyID:        keyID,
 		DefaultAgentID:      defaultAgentID,
+		DailyTokenLimit:     dailyTokenLimit,
+		DailyRequestLimit:   dailyRequestLimit,
 		PlainUpstreamAPIKey: plainUpstreamKey,
 	}, nil
 }

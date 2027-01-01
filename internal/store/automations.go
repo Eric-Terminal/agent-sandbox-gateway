@@ -37,6 +37,10 @@ func (s *SQLiteStore) CreateAutomation(ctx context.Context, auto *model.AgentAut
 	if auto.CreatedByTool {
 		byTool = 1
 	}
+	notifyPolicy := auto.NotifyPolicy
+	if notifyPolicy == "" {
+		notifyPolicy = "always"
+	}
 
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agent_automations (
@@ -44,14 +48,14 @@ func (s *SQLiteStore) CreateAutomation(ctx context.Context, auto *model.AgentAut
 			schedule_type, cron_expression, timezone, run_at,
 			target_type, target_session_id, sandbox_id, prompt,
 			status, next_run_at, last_run_at, last_status, last_error,
-			created_by_tool, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			notify_policy, created_by_tool, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		auto.ID, auto.UserID, auto.ChannelID, auto.AgentID, auto.Model, auto.Name,
 		string(auto.ScheduleType), auto.CronExpression, auto.Timezone, runAtNS,
 		string(auto.TargetType), auto.TargetSessionID, auto.SandboxID, auto.Prompt,
 		string(auto.Status), nextRunNS, lastRunNS, auto.LastStatus, auto.LastError,
-		byTool, timeToUnixNano(createdAt), timeToUnixNano(updatedAt),
+		notifyPolicy, byTool, timeToUnixNano(createdAt), timeToUnixNano(updatedAt),
 	)
 	if err != nil {
 		if isUniqueConstraintErr(err) {
@@ -79,20 +83,24 @@ func (s *SQLiteStore) UpdateAutomation(ctx context.Context, auto *model.AgentAut
 		lastRunNS = timeToUnixNano(*auto.LastRunAt)
 	}
 
+	notifyPolicy := auto.NotifyPolicy
+	if notifyPolicy == "" {
+		notifyPolicy = "always"
+	}
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE agent_automations
 		SET channel_id = ?, agent_id = ?, model = ?, name = ?,
 			schedule_type = ?, cron_expression = ?, timezone = ?, run_at = ?,
 			target_type = ?, target_session_id = ?, sandbox_id = ?, prompt = ?,
 			status = ?, next_run_at = ?, last_run_at = ?, last_status = ?, last_error = ?,
-			updated_at = ?
+			notify_policy = ?, updated_at = ?
 		WHERE id = ? AND user_id = ?
 	`,
 		auto.ChannelID, auto.AgentID, auto.Model, auto.Name,
 		string(auto.ScheduleType), auto.CronExpression, auto.Timezone, runAtNS,
 		string(auto.TargetType), auto.TargetSessionID, auto.SandboxID, auto.Prompt,
 		string(auto.Status), nextRunNS, lastRunNS, auto.LastStatus, auto.LastError,
-		timeToUnixNano(now), auto.ID, auto.UserID,
+		notifyPolicy, timeToUnixNano(now), auto.ID, auto.UserID,
 	)
 	if err != nil {
 		if isForeignKeyConstraintErr(err) {
@@ -117,9 +125,9 @@ const selectAutomationJoinSQL = `
 		a.schedule_type, a.cron_expression, a.timezone, a.run_at,
 		a.target_type, a.target_session_id, a.sandbox_id, a.prompt,
 		a.status, a.next_run_at, a.last_run_at, a.last_status, a.last_error,
-		a.created_by_tool, a.created_at, a.updated_at
+		a.notify_policy, a.created_by_tool, a.created_at, a.updated_at
 	FROM agent_automations a
-	LEFT JOIN upstream_channels c ON c.id = a.channel_id AND c.user_id = a.user_id
+	LEFT JOIN upstream_channels c ON c.id = a.channel_id AND (c.user_id = a.user_id OR c.is_shared = 1)
 	LEFT JOIN agent_profiles ag ON ag.id = a.agent_id AND ag.user_id = a.user_id
 `
 
@@ -363,9 +371,12 @@ func scanAutomation(scanner rowScanner) (*model.AgentAutomation, error) {
 		&schedType, &a.CronExpression, &a.Timezone, &runAtNS,
 		&targetType, &a.TargetSessionID, &a.SandboxID, &a.Prompt,
 		&st, &nextNS, &lastNS, &a.LastStatus, &a.LastError,
-		&byTool, &createdNS, &updatedNS,
+		&a.NotifyPolicy, &byTool, &createdNS, &updatedNS,
 	); err != nil {
 		return nil, err
+	}
+	if a.NotifyPolicy == "" {
+		a.NotifyPolicy = "always"
 	}
 	a.ScheduleType = model.AutomationScheduleType(schedType)
 	a.TargetType = model.AutomationTargetType(targetType)

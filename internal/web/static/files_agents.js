@@ -123,6 +123,7 @@
             </div>
           </div>
           <div class="row-actions">
+            <button type="button" class="btn btn-secondary btn-sm js-file-preview" data-path="${c.escapeHTML(relPath)}">预览</button>
             <a class="btn btn-secondary btn-sm" href="${c.escapeHTML(downloadURL)}" download="${c.escapeHTML(name)}">下载</a>
             <button type="button" class="btn btn-danger-outline btn-sm js-file-del" data-path="${c.escapeHTML(relPath)}" data-dir="0">删除</button>
           </div>
@@ -131,6 +132,33 @@
 
     listEl.querySelectorAll(".js-file-enter").forEach((btn) => {
       btn.addEventListener("click", () => loadSandboxFiles(btn.dataset.path));
+    });
+
+    listEl.querySelectorAll(".js-file-preview").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const targetPath = btn.dataset.path;
+        if (!targetPath || !fileState.sandboxId) return;
+        btn.disabled = true;
+        try {
+          const data = await c.apiRequest(
+            "POST",
+            `/api/sandboxes/${encodeURIComponent(fileState.sandboxId)}/files/preview`,
+            { path: targetPath }
+          );
+          if (!data.preview_url) {
+            c.showToast("未能生成预览链接", "error");
+            return;
+          }
+          const win = window.open(data.preview_url, "_blank", "noopener,noreferrer");
+          if (!win) {
+            c.showToast("浏览器拦截了新标签页弹窗，请允许弹窗后重试", "error");
+          }
+        } catch (err) {
+          c.showToast(err.message || "生成预览链接失败", "error");
+        } finally {
+          btn.disabled = false;
+        }
+      });
     });
 
     listEl.querySelectorAll(".js-file-del").forEach((btn) => {

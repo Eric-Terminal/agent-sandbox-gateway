@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/envutil"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
@@ -309,6 +310,61 @@ func (s *ConsoleServer) handleDownloadSandboxFile(w http.ResponseWriter, r *http
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, filename, stat.ModTime(), f)
+}
+
+func (s *ConsoleServer) handleCreateSandboxFilePreview(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r.Context())
+	sandboxID := strings.TrimSpace(r.PathValue("id"))
+	if err := s.ensureSandboxOwned(r.Context(), user.ID, sandboxID); err != nil {
+		writeSandboxFileError(w, err, "校验沙箱权限失败")
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	relPath := strings.TrimSpace(req.Path)
+	if relPath == "" {
+		writeError(w, http.StatusBadRequest, "缺少要预览的文件路径 path")
+		return
+	}
+	hostPath, _, err := s.sbx.ResolveSafeArtifactPath(r.Context(), sandboxID, relPath)
+	if err != nil {
+		writeSandboxFileError(w, err, "解析沙箱文件失败")
+		return
+	}
+	stat, err := os.Stat(hostPath)
+	if err != nil {
+		writeSandboxFileError(w, err, "读取文件信息失败")
+		return
+	}
+	if stat.IsDir() {
+		writeError(w, http.StatusBadRequest, "不支持在线预览目录")
+		return
+	}
+	cleanRel := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(relPath, "\\", "/")), "/")
+	if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "..") {
+		writeError(w, http.StatusBadRequest, "文件路径无效")
+		return
+	}
+	ttlSec := s.cfg.Harness.ArtifactTTLSeconds
+	if ttlSec <= 0 {
+		ttlSec = 3600
+	}
+	token := s.vault.SignArtifact(sandboxID, cleanRel, time.Now().Add(time.Duration(ttlSec)*time.Second))
+	segs := strings.Split(cleanRel, "/")
+	for i := range segs {
+		segs[i] = url.PathEscape(segs[i])
+	}
+	previewPath := "/preview/" + token + "/" + strings.Join(segs, "/")
+	resp := map[string]any{"preview_url": previewPath}
+	if base := s.resolvePublicBaseURL(r); base != "" {
+		resp["full_url"] = base + previewPath
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *ConsoleServer) handleDeleteSandboxFile(w http.ResponseWriter, r *http.Request) {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/telemetry"
 )
 
@@ -90,17 +92,45 @@ func (s *Server) execBuiltinToolTracked(
 	return s.executeBuiltinTool(ctx, sandboxID, publicBaseURL, sandboxEnv, tc)
 }
 
-// callTracker 封装单次数据面调用的并发在途追踪与终态脱敏上报，确保所有退出路径只回调一次。
+// callTracker 封装单次数据面调用的并发在途追踪、Token 用量聚合落库与终态脱敏上报，确保所有退出路径只回调一次。
 type callTracker struct {
-	finish   func(telemetry.APICallEvent)
-	userID   int64
-	protocol string
-	stream   bool
-	sbxSess  *sandboxSession
+	repo         store.Repository
+	finish       func(telemetry.APICallEvent)
+	userID       int64
+	gatewayKeyID int64
+	channelID    int64
+	protocol     string
+	stream       bool
+	sbxSess      *sandboxSession
+	usage        *usageAccumulator
+	usageOnce    sync.Once
 
 	mu     sync.Mutex
 	model  string
 	status string
+}
+
+// beginTrackedCall 创建带 Token 累加器的请求级追踪上下文，自动挂载至返回的 ctx 供上游调用步骤累计用量。
+func (s *Server) beginTrackedCall(
+	ctx context.Context,
+	auth *model.ResolvedAuth,
+	protocol, modelName string,
+	stream bool,
+	sbxSess *sandboxSession,
+) (context.Context, *callTracker) {
+	var userID, keyID, chanID int64
+	if auth != nil {
+		userID = auth.User.ID
+		keyID = auth.GatewayKeyID
+		chanID = auth.Channel.ID
+	}
+	acc := &usageAccumulator{}
+	trk := s.beginCallTrack(userID, protocol, modelName, stream, sbxSess)
+	trk.repo = s.repo
+	trk.gatewayKeyID = keyID
+	trk.channelID = chanID
+	trk.usage = acc
+	return withUsageAccumulator(ctx, acc), trk
 }
 
 func (s *Server) beginCallTrack(userID int64, protocol, modelName string, stream bool, sbxSess *sandboxSession) *callTracker {
@@ -147,7 +177,23 @@ func (t *callTracker) MarkCanceled() {
 }
 
 func (t *callTracker) Finish(ctx context.Context) {
-	if t == nil || t.finish == nil {
+	if t == nil {
+		return
+	}
+	// 将本请求累计的上游 Token 消耗一次性记入日账本（不受遥测采集器是否开启影响）
+	if t.repo != nil && t.usage != nil && t.userID > 0 && t.channelID > 0 {
+		t.usageOnce.Do(func() {
+			pTok, cTok, _ := t.usage.Snapshot()
+			if pTok+cTok <= 0 {
+				return
+			}
+			dbCtx, dbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer dbCancel()
+			today := time.Now().UTC().Format("2006-01-02")
+			_ = t.repo.RecordTokenUsage(dbCtx, today, t.userID, t.gatewayKeyID, t.channelID, pTok, cTok, 1)
+		})
+	}
+	if t.finish == nil {
 		return
 	}
 	t.mu.Lock()

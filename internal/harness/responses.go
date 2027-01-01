@@ -194,8 +194,7 @@ func (s *Server) serveResponsesNonStream(
 	sandboxEnv []string,
 	shouldStore bool,
 ) {
-	ctx := r.Context()
-	trk := s.beginCallTrack(auth.User.ID, "responses", req.Model, false, sbxSess)
+	ctx, trk := s.beginTrackedCall(r.Context(), auth, "responses", req.Model, false, sbxSess)
 	defer trk.Finish(ctx)
 	fail := func(status int, errType, code, msg string) {
 		trk.MarkError()
@@ -350,8 +349,7 @@ func (s *Server) serveResponsesStream(
 	sandboxEnv []string,
 	shouldStore bool,
 ) {
-	ctx := r.Context()
-	trk := s.beginCallTrack(auth.User.ID, "responses", req.Model, true, sbxSess)
+	ctx, trk := s.beginTrackedCall(r.Context(), auth, "responses", req.Model, true, sbxSess)
 	defer trk.Finish(ctx)
 	publicBaseURL := s.resolvePublicBaseURL(r)
 	boundID := sbxSess.BoundSandboxID()

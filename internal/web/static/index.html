@@ -125,6 +125,7 @@
           <code id="endpoint-base-url" class="endpoint-url mono">-</code>
           <span class="proto-tag mono">/v1/chat/completions</span>
           <span class="proto-tag mono">/v1/responses</span>
+          <span class="proto-tag mono">/v1/messages</span>
         </div>
         <button type="button" id="btn-copy-base-url" class="btn btn-secondary btn-sm">复制接口地址</button>
       </section>
@@ -145,8 +146,11 @@
         <div class="panel-card">
           <div class="panel-head">
             <div>
-              <h2>2. 生成中转 API Key</h2>
-              <p class="panel-sub">选一个上面配好的原 API，生成一个新的 API Key。把这个新 Key 和顶部的中转接口地址填进聊天软件即可使用。</p>
+              <div class="panel-title-row">
+                <h2>2. 生成中转 API Key</h2>
+                <span id="keys-today-usage" class="badge badge-neutral mono hidden"></span>
+              </div>
+              <p class="panel-sub">选一个上面配好的原 API（或管理员共享渠道），生成新的 API Key 并按需设置每日用量熔断上限。</p>
             </div>
             <button type="button" id="btn-new-key" class="btn btn-primary btn-sm">生成 API Key</button>
           </div>
@@ -253,6 +257,7 @@
           </div>
           <div id="automations-container" class="list-body"></div>
         </div>
+        <div id="notifications-panel-root"></div>
       </section>
 
       <!-- 标签页 5：管理员总览与监控 -->
@@ -354,23 +359,20 @@
       </div>
       <form id="form-channel" class="form-stack">
         <input type="hidden" id="channel-id" />
+        <div class="field"><label for="channel-name">名称（方便你自己区分）</label><input id="channel-name" type="text" maxlength="64" placeholder="例如：OpenAI 官方 / Claude / DeepSeek" required /></div>
         <div class="field">
-          <label for="channel-name">名称（方便你自己区分）</label>
-          <input id="channel-name" type="text" maxlength="64" placeholder="例如：OpenAI 官方 / DeepSeek / 某中转站" required />
+          <label for="channel-protocol">上游协议格式</label>
+          <select id="channel-protocol">
+            <option value="openai">OpenAI 兼容接口 (/v1/chat/completions)</option>
+            <option value="anthropic">Anthropic 原生接口 (/v1/messages)</option>
+          </select>
         </div>
-        <div class="field">
-          <label for="channel-base-url">原服务商 Base URL</label>
-          <input id="channel-base-url" class="mono" type="url" placeholder="https://api.openai.com/v1" required />
-          <span class="field-hint">仅支持公网 HTTPS 地址，服务端会自动校验防内网地址。</span>
-        </div>
-        <div class="field">
-          <label for="channel-api-key">原 API Key</label>
-          <input id="channel-api-key" class="mono" type="password" autocomplete="off" placeholder="sk-..." />
-          <span id="channel-key-hint" class="field-hint hidden">编辑时留空将保留原本保存的 Key 不变。</span>
-        </div>
-        <div class="field">
-          <label for="channel-default-model">默认模型（选填）</label>
-          <input id="channel-default-model" class="mono" type="text" maxlength="128" placeholder="例如：gpt-4.1 / deepseek-chat" />
+        <div class="field"><label for="channel-base-url">原服务商 Base URL</label><input id="channel-base-url" class="mono" type="url" placeholder="https://api.openai.com/v1" required /><span class="field-hint">仅支持公网 HTTPS 地址，服务端会自动校验防内网地址。</span></div>
+        <div class="field"><label for="channel-api-key">原 API Key</label><input id="channel-api-key" class="mono" type="password" autocomplete="off" placeholder="sk-..." /><span id="channel-key-hint" class="field-hint hidden">编辑时留空将保留原本保存的 Key 不变。</span></div>
+        <div class="field"><label for="channel-default-model">默认模型（选填）</label><input id="channel-default-model" class="mono" type="text" maxlength="128" placeholder="例如：gpt-4.1 / claude-sonnet-4-5 / deepseek-chat" /></div>
+        <div id="channel-shared-box" class="shared-setting-box hidden">
+          <label class="checkbox-inline"><input type="checkbox" id="channel-is-shared" /><span>设为公共共享渠道（允许其他成员生成限额 Key 使用，不暴露原地址与原 Key）</span></label>
+          <div id="channel-shared-limit-wrap" class="field hidden"><label for="channel-shared-daily-limit">单成员每日免费 Token 上限（0 为不限）</label><input id="channel-shared-daily-limit" class="mono" type="number" min="0" step="1000" value="0" placeholder="例如：500000" /></div>
         </div>
         <p id="channel-form-error" class="form-error hidden" role="alert"></p>
         <div class="modal-actions">
@@ -389,20 +391,12 @@
         <button type="button" class="icon-btn js-close-modal" aria-label="关闭">&times;</button>
       </div>
       <form id="form-create-key" class="form-stack">
-        <div class="field">
-          <label for="key-name">备注名称（例如：Cherry Studio / 手机端）</label>
-          <input id="key-name" type="text" maxlength="64" placeholder="例如：Cherry Studio / 手机端" required />
-        </div>
-        <div class="field">
-          <label for="key-channel-id">走哪个原 API</label>
-          <select id="key-channel-id" required></select>
-        </div>
-        <div class="field">
-          <label for="key-agent-id">默认绑定 Agent 角色（选填）</label>
-          <select id="key-agent-id">
-            <option value="">不绑定（通用中转 Key）</option>
-          </select>
-          <span class="field-hint">绑定后，使用这把 Key 聊天时会自动套用该 Agent 的提示词、技能包和专属设置。</span>
+        <div class="field"><label for="key-name">备注名称（例如：Cherry Studio / 手机端）</label><input id="key-name" type="text" maxlength="64" placeholder="例如：Cherry Studio / 手机端" required /></div>
+        <div class="field"><label for="key-channel-id">走哪个原 API</label><select id="key-channel-id" required></select></div>
+        <div class="field"><label for="key-agent-id">默认绑定 Agent 角色（选填）</label><select id="key-agent-id"><option value="">不绑定（通用中转 Key）</option></select><span class="field-hint">绑定后，使用这把 Key 聊天时会自动套用该 Agent 的提示词、技能包和专属设置。</span></div>
+        <div class="form-grid-2">
+          <div class="field"><label for="key-daily-token-limit">每日 Token 熔断上限（0 为不限）</label><input id="key-daily-token-limit" class="mono" type="number" min="0" step="1000" value="0" /></div>
+          <div class="field"><label for="key-daily-request-limit">每日调用次数上限（0 为不限）</label><input id="key-daily-request-limit" class="mono" type="number" min="0" step="1" value="0" /></div>
         </div>
         <p id="key-form-error" class="form-error hidden" role="alert"></p>
         <div class="modal-actions">
@@ -717,15 +711,10 @@
           <span class="field-hint">按当前浏览器本地时间选择，到点后执行一次。</span>
         </div>
         <div class="form-grid-2">
-          <div class="field">
-            <label for="auto-target-type">会话策略</label>
-            <select id="auto-target-type">
-              <option value="new_session">每次新建独立会话</option>
-              <option value="existing_session">跨次续接同一会话（保留上下文记忆）</option>
-            </select>
-          </div>
+          <div class="field"><label for="auto-target-type">会话策略</label><select id="auto-target-type"><option value="new_session">每次新建独立会话</option><option value="existing_session">跨次续接同一会话（保留上下文记忆）</option></select></div>
           <div class="field"><label for="auto-sandbox-id">绑定沙箱（选填）</label><select id="auto-sandbox-id"><option value="">自动按需分配</option></select></div>
         </div>
+        <div class="field"><label for="auto-notify-policy">结果通知策略</label><select id="auto-notify-policy"><option value="always">每次完成后推送通知 (always)</option><option value="on_failure">仅运行失败时推送告警 (on_failure)</option><option value="never">不发送推送 (never)</option></select></div>
         <div class="field">
           <label for="auto-prompt">到点执行的指令 (Prompt)</label>
           <textarea id="auto-prompt" rows="4" placeholder="写下到点后让 AI 自动执行的指令，例如：整理今天的数据并写入 /workspace/report.md" required></textarea>
@@ -775,10 +764,12 @@
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/channels_keys.js"></script>
   <script src="/static/security.js"></script>
   <script src="/static/envs.js"></script>
   <script src="/static/files_agents.js"></script>
   <script src="/static/automations.js"></script>
+  <script src="/static/notifications.js"></script>
   <script src="/static/overview.js"></script>
   <script src="/static/admin.js"></script>
 </body>

@@ -166,10 +166,13 @@ func (s *SQLiteStore) migrate() error {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			user_id INTEGER NOT NULL,
 			name TEXT NOT NULL,
+			protocol TEXT NOT NULL DEFAULT 'openai',
 			base_url TEXT NOT NULL,
 			encrypted_api_key TEXT NOT NULL,
 			masked_api_key TEXT NOT NULL,
 			default_model TEXT NOT NULL DEFAULT '',
+			is_shared INTEGER NOT NULL DEFAULT 0,
+			shared_daily_token_limit INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL,
 			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -184,6 +187,11 @@ func (s *SQLiteStore) migrate() error {
 			name TEXT NOT NULL,
 			key_prefix TEXT NOT NULL,
 			key_hash TEXT NOT NULL UNIQUE,
+			daily_token_limit INTEGER NOT NULL DEFAULT 0,
+			daily_request_limit INTEGER NOT NULL DEFAULT 0,
+			total_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+			total_completion_tokens INTEGER NOT NULL DEFAULT 0,
+			total_requests INTEGER NOT NULL DEFAULT 0,
 			last_used_at INTEGER,
 			created_at INTEGER NOT NULL,
 			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -341,6 +349,7 @@ func (s *SQLiteStore) migrate() error {
 			last_run_at INTEGER,
 			last_status TEXT NOT NULL DEFAULT '',
 			last_error TEXT NOT NULL DEFAULT '',
+			notify_policy TEXT NOT NULL DEFAULT 'always',
 			created_by_tool INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL,
@@ -367,6 +376,36 @@ func (s *SQLiteStore) migrate() error {
 			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_automation_invocations_auto_started ON automation_invocations(automation_id, started_at DESC);`,
+
+		`CREATE TABLE IF NOT EXISTS daily_usage_stats (
+			usage_date TEXT NOT NULL,
+			user_id INTEGER NOT NULL,
+			gateway_key_id INTEGER NOT NULL DEFAULT 0,
+			channel_id INTEGER NOT NULL DEFAULT 0,
+			prompt_tokens INTEGER NOT NULL DEFAULT 0,
+			completion_tokens INTEGER NOT NULL DEFAULT 0,
+			request_count INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (usage_date, user_id, gateway_key_id, channel_id)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_daily_usage_stats_user_date ON daily_usage_stats(usage_date, user_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_daily_usage_stats_key_date ON daily_usage_stats(usage_date, gateway_key_id);`,
+
+		`CREATE TABLE IF NOT EXISTS notification_channels (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			provider TEXT NOT NULL,
+			encrypted_config_json TEXT NOT NULL,
+			masked_target TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			on_success INTEGER NOT NULL DEFAULT 1,
+			on_failure INTEGER NOT NULL DEFAULT 1,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_notification_channels_user_id ON notification_channels(user_id);`,
 	}
 
 	for _, ddl := range schema {
@@ -382,7 +421,16 @@ func (s *SQLiteStore) migrate() error {
 		colDef string
 	}{
 		{"users", "two_factor_enabled", "INTEGER NOT NULL DEFAULT 0"},
+		{"upstream_channels", "protocol", "TEXT NOT NULL DEFAULT 'openai'"},
+		{"upstream_channels", "is_shared", "INTEGER NOT NULL DEFAULT 0"},
+		{"upstream_channels", "shared_daily_token_limit", "INTEGER NOT NULL DEFAULT 0"},
 		{"gateway_keys", "agent_id", "TEXT NOT NULL DEFAULT ''"},
+		{"gateway_keys", "daily_token_limit", "INTEGER NOT NULL DEFAULT 0"},
+		{"gateway_keys", "daily_request_limit", "INTEGER NOT NULL DEFAULT 0"},
+		{"gateway_keys", "total_prompt_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"gateway_keys", "total_completion_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"gateway_keys", "total_requests", "INTEGER NOT NULL DEFAULT 0"},
+		{"agent_automations", "notify_policy", "TEXT NOT NULL DEFAULT 'always'"},
 		{"response_records", "status", "TEXT NOT NULL DEFAULT 'completed'"},
 		{"response_records", "error_text", "TEXT NOT NULL DEFAULT ''"},
 	}

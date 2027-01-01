@@ -46,8 +46,10 @@ type ConsoleServer struct {
 	netRouter         netguard.Router
 	limiter           *ipRateLimiter
 	challenges        *authn.ChallengeStore
-	telemetry         atomic.Pointer[telemetry.Collector]
-	automationTrigger func(ctx context.Context, userID int64, automationID string) (*model.AutomationInvocation, error)
+	telemetry             atomic.Pointer[telemetry.Collector]
+	automationTrigger     func(ctx context.Context, userID int64, automationID string) (*model.AutomationInvocation, error)
+	notificationValidator func(provider model.NotificationProvider, rawConfig json.RawMessage) (encryptedJSON, maskedTarget string, err error)
+	notificationTester    func(ctx context.Context, userID, channelID int64) error
 }
 
 // SetTelemetry 注入运行态遥测采集器，供管理员总览与监控面板读取实时指标。
@@ -58,6 +60,16 @@ func (s *ConsoleServer) SetTelemetry(col *telemetry.Collector) {
 // SetAutomationTrigger 注入定时任务立即触发回调，供控制面手动执行按钮复用数据面调度引擎。
 func (s *ConsoleServer) SetAutomationTrigger(fn func(ctx context.Context, userID int64, automationID string) (*model.AutomationInvocation, error)) {
 	s.automationTrigger = fn
+}
+
+// SetNotificationValidator 注入推送渠道配置校验与加密钩子，解耦控制面与具体推送引擎实现。
+func (s *ConsoleServer) SetNotificationValidator(fn func(provider model.NotificationProvider, rawConfig json.RawMessage) (encryptedJSON, maskedTarget string, err error)) {
+	s.notificationValidator = fn
+}
+
+// SetNotificationTester 注入推送渠道连通性测试钩子，供控制台「测试推送」按钮发送真实测试消息。
+func (s *ConsoleServer) SetNotificationTester(fn func(ctx context.Context, userID, channelID int64) error) {
+	s.notificationTester = fn
 }
 
 // NewConsoleServer 组装控制面服务实例。
@@ -115,6 +127,7 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/keys", s.withActiveUser(s.handleListKeys))
 	mux.HandleFunc("POST /api/keys", s.withCSRF(s.withActiveUser(s.handleCreateKey)))
+	mux.HandleFunc("PATCH /api/keys/{id}", s.withCSRF(s.withActiveUser(s.handleUpdateKeyLimits)))
 	mux.HandleFunc("DELETE /api/keys/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteKey)))
 
 	mux.HandleFunc("GET /api/sandboxes", s.withActiveUser(s.handleListSandboxes))
@@ -122,6 +135,7 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/sandboxes/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteSandbox)))
 	mux.HandleFunc("GET /api/sandboxes/{id}/files", s.withActiveUser(s.handleListSandboxFiles))
 	mux.HandleFunc("POST /api/sandboxes/{id}/files", s.withCSRF(s.withActiveUser(s.handleUploadSandboxFile)))
+	mux.HandleFunc("POST /api/sandboxes/{id}/files/preview", s.withCSRF(s.withActiveUser(s.handleCreateSandboxFilePreview)))
 	mux.HandleFunc("GET /api/sandboxes/{id}/files/download", s.withActiveUser(s.handleDownloadSandboxFile))
 	mux.HandleFunc("DELETE /api/sandboxes/{id}/files", s.withCSRF(s.withActiveUser(s.handleDeleteSandboxFile)))
 
@@ -145,6 +159,12 @@ func (s *ConsoleServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/automations/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteAutomation)))
 	mux.HandleFunc("POST /api/automations/{id}/invoke", s.withCSRF(s.withActiveUser(s.handleInvokeAutomation)))
 	mux.HandleFunc("GET /api/automations/{id}/invocations", s.withActiveUser(s.handleListAutomationInvocations))
+
+	mux.HandleFunc("GET /api/notifications", s.withActiveUser(s.handleListNotifications))
+	mux.HandleFunc("POST /api/notifications", s.withCSRF(s.withActiveUser(s.handleCreateNotification)))
+	mux.HandleFunc("PUT /api/notifications/{id}", s.withCSRF(s.withActiveUser(s.handleUpdateNotification)))
+	mux.HandleFunc("DELETE /api/notifications/{id}", s.withCSRF(s.withActiveUser(s.handleDeleteNotification)))
+	mux.HandleFunc("POST /api/notifications/{id}/test", s.withCSRF(s.withActiveUser(s.handleTestNotification)))
 
 	// 管理员用户、激活码与系统监控接口
 	mux.HandleFunc("GET /api/admin/overview", s.withAdmin(s.handleAdminOverview))

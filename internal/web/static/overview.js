@@ -54,6 +54,12 @@
     return Boolean(panel && !panel.classList.contains("hidden"));
   }
 
+  function formatTokens(n) {
+    if (window.ASGConsole?.formatTokens) return window.ASGConsole.formatTokens(n);
+    const val = Math.max(0, Math.floor(Number(n || 0)));
+    return Number.isFinite(val) ? val.toLocaleString("en-US") : "0";
+  }
+
   function formatBytes(bytes) {
     const n = Number(bytes || 0);
     if (!Number.isFinite(n) || n <= 0) return "0 B";
@@ -225,6 +231,8 @@
       ? ` · 出错 ${Number(counters.total_api_errors)}`
       : "";
     const disabledPart = Number(users.disabled || 0) > 0 ? `（禁用 ${Number(users.disabled)}）` : "";
+    const todayTokens = formatTokens(overviewData.today_usage?.total_tokens);
+    const todayReqs = Number(overviewData.today_usage?.request_count || 0);
     const activityCardHTML = `
       <div class="stat-card">
         <div class="stat-head">
@@ -232,7 +240,7 @@
           <span class="badge badge-info">用户 ${Number(users.active || 0)}/${Number(users.total || 0)}</span>
         </div>
         <div class="stat-value mono">${Number(counters.active_in_flight || 0)} 个请求进行中</div>
-        <div class="stat-sub">累计 API ${Number(counters.total_api_calls || 0)} 次 · 工具 ${Number(counters.total_tool_steps || 0)} 步${c.escapeHTML(errPart)}</div>
+        <div class="stat-sub">今日全站 Token：<strong class="mono">${c.escapeHTML(todayTokens)}</strong>（${todayReqs} 次）· 累计 API ${Number(counters.total_api_calls || 0)} 次 · 工具 ${Number(counters.total_tool_steps || 0)} 步${c.escapeHTML(errPart)}</div>
         <div class="stat-foot">
           <div class="stat-pills">
             <span class="stat-pill">运行中 ${Number(sbx.hot || 0)}</span>

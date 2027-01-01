@@ -630,16 +630,20 @@ func TestArtifactsSecurityAndDynamicBaseURL(t *testing.T) {
 		},
 	})
 	var expRes struct {
+		URL         string `json:"url"`
+		PreviewURL  string `json:"preview_url"`
 		DownloadURL string `json:"download_url"`
 	}
 	if err := json.Unmarshal([]byte(outJSON), &expRes); err != nil {
 		t.Fatalf("解析导出工具返回失败: %v, raw=%s", err, outJSON)
 	}
-	if !strings.HasPrefix(expRes.DownloadURL, "https://gateway.example.com/artifacts/") {
-		t.Fatalf("导出链接前缀不符: %q", expRes.DownloadURL)
+	if !strings.HasPrefix(expRes.URL, "https://gateway.example.com/artifacts/") ||
+		!strings.HasPrefix(expRes.PreviewURL, "https://gateway.example.com/preview/") ||
+		!strings.HasSuffix(expRes.DownloadURL, "?download=1") {
+		t.Fatalf("导出链接格式不符: %+v", expRes)
 	}
 
-	dlPath := strings.TrimPrefix(expRes.DownloadURL, "https://gateway.example.com")
+	dlPath := strings.TrimPrefix(expRes.URL, "https://gateway.example.com")
 	reqOK := httptest.NewRequest(http.MethodGet, dlPath, nil)
 	recOK := httptest.NewRecorder()
 	mux.ServeHTTP(recOK, reqOK)

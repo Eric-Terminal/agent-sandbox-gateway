@@ -239,10 +239,13 @@ func mysqlSchemaDDL() []string {
 			id BIGINT PRIMARY KEY AUTO_INCREMENT,
 			user_id BIGINT NOT NULL,
 			name VARCHAR(255) NOT NULL,
+			protocol VARCHAR(32) NOT NULL DEFAULT 'openai',
 			base_url VARCHAR(1024) NOT NULL,
 			encrypted_api_key TEXT NOT NULL,
 			masked_api_key VARCHAR(128) NOT NULL,
 			default_model VARCHAR(255) NOT NULL DEFAULT '',
+			is_shared TINYINT NOT NULL DEFAULT 0,
+			shared_daily_token_limit BIGINT NOT NULL DEFAULT 0,
 			created_at BIGINT NOT NULL,
 			updated_at BIGINT NOT NULL,
 			INDEX idx_upstream_channels_user_id (user_id),
@@ -257,6 +260,11 @@ func mysqlSchemaDDL() []string {
 			name VARCHAR(255) NOT NULL,
 			key_prefix VARCHAR(64) NOT NULL,
 			key_hash VARCHAR(128) NOT NULL,
+			daily_token_limit BIGINT NOT NULL DEFAULT 0,
+			daily_request_limit INT NOT NULL DEFAULT 0,
+			total_prompt_tokens BIGINT NOT NULL DEFAULT 0,
+			total_completion_tokens BIGINT NOT NULL DEFAULT 0,
+			total_requests BIGINT NOT NULL DEFAULT 0,
 			last_used_at BIGINT NULL,
 			created_at BIGINT NOT NULL,
 			UNIQUE KEY uk_gateway_keys_key_hash (key_hash),
@@ -416,6 +424,7 @@ func mysqlSchemaDDL() []string {
 			last_run_at BIGINT NULL,
 			last_status VARCHAR(32) NOT NULL DEFAULT '',
 			last_error TEXT NOT NULL,
+			notify_policy VARCHAR(32) NOT NULL DEFAULT 'always',
 			created_by_tool TINYINT NOT NULL DEFAULT 0,
 			created_at BIGINT NOT NULL,
 			updated_at BIGINT NOT NULL,
@@ -442,6 +451,36 @@ func mysqlSchemaDDL() []string {
 			CONSTRAINT fk_automation_invocations_auto FOREIGN KEY (automation_id) REFERENCES agent_automations(id) ON DELETE CASCADE,
 			CONSTRAINT fk_automation_invocations_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;`,
+
+		`CREATE TABLE IF NOT EXISTS daily_usage_stats (
+			usage_date VARCHAR(16) NOT NULL,
+			user_id BIGINT NOT NULL,
+			gateway_key_id BIGINT NOT NULL DEFAULT 0,
+			channel_id BIGINT NOT NULL DEFAULT 0,
+			prompt_tokens BIGINT NOT NULL DEFAULT 0,
+			completion_tokens BIGINT NOT NULL DEFAULT 0,
+			request_count BIGINT NOT NULL DEFAULT 0,
+			updated_at BIGINT NOT NULL,
+			PRIMARY KEY (usage_date, user_id, gateway_key_id, channel_id),
+			INDEX idx_daily_usage_stats_user_date (usage_date, user_id),
+			INDEX idx_daily_usage_stats_key_date (usage_date, gateway_key_id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;`,
+
+		`CREATE TABLE IF NOT EXISTS notification_channels (
+			id BIGINT PRIMARY KEY AUTO_INCREMENT,
+			user_id BIGINT NOT NULL,
+			name VARCHAR(255) NOT NULL,
+			provider VARCHAR(32) NOT NULL,
+			encrypted_config_json LONGTEXT NOT NULL,
+			masked_target VARCHAR(255) NOT NULL DEFAULT '',
+			enabled TINYINT NOT NULL DEFAULT 1,
+			on_success TINYINT NOT NULL DEFAULT 1,
+			on_failure TINYINT NOT NULL DEFAULT 1,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL,
+			INDEX idx_notification_channels_user_id (user_id),
+			CONSTRAINT fk_notification_channels_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;`,
 	}
 }
 
@@ -459,7 +498,16 @@ func (s *SQLiteStore) migrateMySQL() error {
 		colDef string
 	}{
 		{"users", "two_factor_enabled", "TINYINT NOT NULL DEFAULT 0"},
+		{"upstream_channels", "protocol", "VARCHAR(32) NOT NULL DEFAULT 'openai'"},
+		{"upstream_channels", "is_shared", "TINYINT NOT NULL DEFAULT 0"},
+		{"upstream_channels", "shared_daily_token_limit", "BIGINT NOT NULL DEFAULT 0"},
 		{"gateway_keys", "agent_id", "VARCHAR(128) NOT NULL DEFAULT ''"},
+		{"gateway_keys", "daily_token_limit", "BIGINT NOT NULL DEFAULT 0"},
+		{"gateway_keys", "daily_request_limit", "INT NOT NULL DEFAULT 0"},
+		{"gateway_keys", "total_prompt_tokens", "BIGINT NOT NULL DEFAULT 0"},
+		{"gateway_keys", "total_completion_tokens", "BIGINT NOT NULL DEFAULT 0"},
+		{"gateway_keys", "total_requests", "BIGINT NOT NULL DEFAULT 0"},
+		{"agent_automations", "notify_policy", "VARCHAR(32) NOT NULL DEFAULT 'always'"},
 		{"response_records", "status", "VARCHAR(32) NOT NULL DEFAULT 'completed'"},
 		{"response_records", "error_text", "VARCHAR(2048) NOT NULL DEFAULT ''"},
 	}

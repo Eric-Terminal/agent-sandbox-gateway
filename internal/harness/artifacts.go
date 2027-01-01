@@ -70,9 +70,14 @@ func (s *Server) handleArtifactDownload(w http.ResponseWriter, r *http.Request) 
 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "private, max-age=300")
 
+	forceDownload := r.URL.Query().Get("download") == "1"
 	dispositionType := "inline"
+	if forceDownload {
+		dispositionType = "attachment"
+	}
 	if isActiveWebContent(fileName, contentType) {
 		dispositionType = "attachment"
 		w.Header().Set("Content-Security-Policy", "sandbox")

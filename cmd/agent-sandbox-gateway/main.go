@@ -18,6 +18,7 @@ import (
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/harness"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/netguard"
+	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/notify"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/sandbox"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/telemetry"
@@ -123,14 +124,19 @@ func main() {
 		}
 	}
 
+	notifyDispatcher := notify.NewDispatcher(repo, vault, netRouter)
+
 	mux := http.NewServeMux()
 	harnessSrv := harness.NewServer(cfg, repo, sbxMgr, vault, netRouter)
 	harnessSrv.SetTelemetry(telemetryCollector)
+	harnessSrv.SetAutomationNotifier(notifyDispatcher.NotifyAutomationResult)
 	harnessSrv.StartAutomationScheduler(appCtx)
 	harnessSrv.RegisterRoutes(mux)
 
 	consoleSrv := web.NewConsoleServer(cfg, repo, sbxMgr, vault, netRouter)
 	consoleSrv.SetTelemetry(telemetryCollector)
+	consoleSrv.SetNotificationValidator(notifyDispatcher.ValidateAndSeal)
+	consoleSrv.SetNotificationTester(notifyDispatcher.SendTest)
 	consoleSrv.SetAutomationTrigger(func(ctx context.Context, userID int64, automationID string) (*model.AutomationInvocation, error) {
 		return harnessSrv.TriggerAutomation(ctx, userID, automationID, "manual")
 	})

@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,32 @@ import (
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/model"
 	"github.com/Eric-Terminal/agent-sandbox-gateway/internal/store"
 )
+
+// accessibleChannelRepo 在不修改 automationutil 包的前提下，令定时任务校验逻辑兼容管理员公共共享渠道。
+type accessibleChannelRepo struct {
+	store.Repository
+}
+
+func (r accessibleChannelRepo) GetUpstreamChannel(ctx context.Context, userID, channelID int64) (*model.UpstreamChannel, error) {
+	return r.Repository.GetAccessibleUpstreamChannel(ctx, userID, channelID)
+}
+
+func (r accessibleChannelRepo) ListUpstreamChannels(ctx context.Context, userID int64) ([]model.UpstreamChannel, error) {
+	return r.Repository.ListAvailableChannelsForUser(ctx, userID)
+}
+
+func normalizeAutomationNotifyPolicy(raw string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	if p == "" {
+		return "always", nil
+	}
+	switch p {
+	case "always", "on_failure", "never":
+		return p, nil
+	default:
+		return "", errors.New("不支持的通知策略，仅支持 always、on_failure 或 never")
+	}
+}
 
 func generateAutomationID() string {
 	buf := make([]byte, 12)
@@ -67,8 +94,15 @@ func (s *ConsoleServer) handleCreateAutomation(w http.ResponseWriter, r *http.Re
 		SandboxID       string          `json:"sandbox_id"`
 		Prompt          string          `json:"prompt"`
 		Status          string          `json:"status"`
+		NotifyPolicy    string          `json:"notify_policy"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	notifyPolicy, err := normalizeAutomationNotifyPolicy(req.NotifyPolicy)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -79,7 +113,7 @@ func (s *ConsoleServer) handleCreateAutomation(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	auto, err := automationutil.BuildForCreate(r.Context(), s.repo, user.ID, 0, automationutil.CreateInput{
+	auto, err := automationutil.BuildForCreate(r.Context(), accessibleChannelRepo{s.repo}, user.ID, 0, automationutil.CreateInput{
 		ID:              generateAutomationID(),
 		ChannelID:       req.ChannelID,
 		AgentID:         req.AgentID,
@@ -100,6 +134,7 @@ func (s *ConsoleServer) handleCreateAutomation(w http.ResponseWriter, r *http.Re
 		writeWebAutomationValidationError(w, err)
 		return
 	}
+	auto.NotifyPolicy = notifyPolicy
 
 	created, err := s.repo.CreateAutomation(r.Context(), auto)
 	if err != nil {
@@ -144,10 +179,21 @@ func (s *ConsoleServer) handleUpdateAutomation(w http.ResponseWriter, r *http.Re
 		SandboxID       *string         `json:"sandbox_id"`
 		Prompt          *string         `json:"prompt"`
 		Status          *string         `json:"status"`
+		NotifyPolicy    *string         `json:"notify_policy"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+
+	var nextNotifyPolicy string
+	if req.NotifyPolicy != nil {
+		p, pErr := normalizeAutomationNotifyPolicy(*req.NotifyPolicy)
+		if pErr != nil {
+			writeError(w, http.StatusBadRequest, pErr.Error())
+			return
+		}
+		nextNotifyPolicy = p
 	}
 
 	patch := automationutil.UpdatePatch{
@@ -174,10 +220,15 @@ func (s *ConsoleServer) handleUpdateAutomation(w http.ResponseWriter, r *http.Re
 		patch.RunAtSet = true
 	}
 
-	updated, err := automationutil.ApplyUpdate(r.Context(), s.repo, existing, patch, time.Now().UTC())
+	updated, err := automationutil.ApplyUpdate(r.Context(), accessibleChannelRepo{s.repo}, existing, patch, time.Now().UTC())
 	if err != nil {
 		writeWebAutomationValidationError(w, err)
 		return
+	}
+	if req.NotifyPolicy != nil {
+		updated.NotifyPolicy = nextNotifyPolicy
+	} else if strings.TrimSpace(updated.NotifyPolicy) == "" {
+		updated.NotifyPolicy = "always"
 	}
 
 	saved, err := s.repo.UpdateAutomation(r.Context(), updated)

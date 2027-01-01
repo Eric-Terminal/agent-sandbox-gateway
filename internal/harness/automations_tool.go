@@ -40,6 +40,7 @@ func (s *Server) executeAutomationTool(
 		Prompt              string          `json:"prompt"`
 		TargetType          string          `json:"target_type"`
 		ReuseCurrentSandbox *bool           `json:"reuse_current_sandbox"`
+		NotifyPolicy        string          `json:"notify_policy"`
 	}
 	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
 		return toolErrorJSON("解析 sandbox_automation 参数失败: " + err.Error()), "参数解析失败"
@@ -124,6 +125,7 @@ func (s *Server) executeAutomationTool(
 			SandboxID:      boundSandboxID,
 			Prompt:         args.Prompt,
 			Status:         string(model.AutomationActive),
+			NotifyPolicy:   args.NotifyPolicy,
 			CreatedByTool:  true,
 		}, time.Now().UTC())
 		if err != nil {
@@ -205,6 +207,7 @@ func compactAutomationView(a model.AgentAutomation) map[string]any {
 		"timezone":        a.Timezone,
 		"target_type":     a.TargetType,
 		"status":          a.Status,
+		"notify_policy":   a.NotifyPolicy,
 		"created_by_tool": a.CreatedByTool,
 	}
 	if a.CronExpression != "" {

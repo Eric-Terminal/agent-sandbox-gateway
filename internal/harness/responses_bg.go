@@ -98,7 +98,7 @@ func (s *Server) serveResponsesBackground(
 	}
 	authCopy := *auth
 
-	trk := s.beginCallTrack(auth.User.ID, "responses", req.Model, false, sbxSess)
+	bgCtx, trk := s.beginTrackedCall(bgCtx, &authCopy, "responses", req.Model, false, sbxSess)
 
 	s.bgWg.Add(1)
 	go func() {

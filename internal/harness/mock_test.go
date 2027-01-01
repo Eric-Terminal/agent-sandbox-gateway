@@ -45,6 +45,8 @@ type mockRepo struct {
 	sessionEvents map[string][]model.AgentSessionEvent
 	automations   map[string]model.AgentAutomation
 	invocations   map[string][]model.AutomationInvocation
+	usageRows     []mockUsageRecord
+	notifications map[int64]model.NotificationChannel
 }
 
 func newMockRepo() *mockRepo {

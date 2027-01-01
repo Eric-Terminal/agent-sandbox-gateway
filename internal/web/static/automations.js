@@ -89,6 +89,12 @@
     skipped: "跳过",
   };
 
+  const NOTIFY_POLICY_MAP = {
+    always: { label: "推送: 完成后通知", cls: "badge-info" },
+    on_failure: { label: "推送: 仅失败告警", cls: "badge-warning" },
+    never: { label: "推送: 关闭", cls: "badge-neutral" },
+  };
+
   function isOneTimeExpired(item) {
     if (!item || item.type !== "one_time") return false;
     if (!item.run_at) return true;
@@ -124,7 +130,9 @@
       c.apiRequest("GET", "/api/agents").catch(() => ({ agents: [] })),
       c.apiRequest("GET", "/api/sandboxes").catch(() => ({ sandboxes: [] })),
     ]);
-    channels = chRes.channels || [];
+    const own = (chRes.channels || []).map((ch) => ({ ...ch, _shared: false }));
+    const shared = (chRes.shared_channels || []).map((ch) => ({ ...ch, _shared: true }));
+    channels = [...own, ...shared];
     agents = agRes.agents || [];
     sandboxes = sbxRes.sandboxes || [];
   }
@@ -150,6 +158,8 @@
       const modelBadge = item.model
         ? `<span class="badge badge-neutral mono">${c.escapeHTML(item.model)}</span>`
         : "";
+      const np = NOTIFY_POLICY_MAP[item.notify_policy || "always"] || NOTIFY_POLICY_MAP.always;
+      const notifyBadge = `<span class="badge ${np.cls}">${c.escapeHTML(np.label)}</span>`;
 
       const promptPreview = item.prompt
         ? `<div class="agent-desc-text" title="${c.escapeHTML(item.prompt)}">${c.escapeHTML(truncateText(item.prompt, 120))}</div>`
@@ -189,6 +199,7 @@
               ${channelBadge}
               ${agentBadge}
               ${modelBadge}
+              ${notifyBadge}
             </div>
             ${promptPreview}
             <div class="row-meta">
@@ -306,9 +317,12 @@
     const agSel = $("auto-agent-id");
     const sbxSel = $("auto-sandbox-id");
 
-    const chOpts = channels.map((ch) => (
-      `<option value="${ch.id}">${c.escapeHTML(ch.name)} (${c.escapeHTML(ch.base_url)})</option>`
-    ));
+    const chOpts = channels.map((ch) => {
+      const label = ch._shared
+        ? `[公共共享] ${ch.name}`
+        : `${ch.name} (${ch.base_url})`;
+      return `<option value="${ch.id}">${c.escapeHTML(label)}</option>`;
+    });
     if (existing && existing.channel_id && !channels.some((ch) => Number(ch.id) === Number(existing.channel_id))) {
       const label = existing.channel_name || `原 API #${existing.channel_id}`;
       chOpts.unshift(`<option value="${existing.channel_id}">${c.escapeHTML(label)}（已失效）</option>`);
@@ -371,6 +385,7 @@
     $("auto-run-at").value = isEdit && existing.run_at ? toDateTimeLocalValue(existing.run_at) : "";
     $("auto-target-type").value = isEdit ? (existing.target_type || "new_session") : "new_session";
     $("auto-sandbox-id").value = isEdit ? (existing.sandbox_id || "") : "";
+    $("auto-notify-policy").value = isEdit ? (existing.notify_policy || "always") : "always";
     $("auto-prompt").value = isEdit ? (existing.prompt || "") : "";
 
     switchFormType(isEdit ? existing.type : "periodic");
@@ -391,6 +406,7 @@
     const model = $("auto-model").value.trim();
     const targetType = $("auto-target-type").value || "new_session";
     const sandboxID = $("auto-sandbox-id").value.trim();
+    const notifyPolicy = $("auto-notify-policy").value || "always";
     const prompt = $("auto-prompt").value.trim();
 
     if (!name) return c.showError("auto-form-error", "请填写任务名称");
@@ -408,6 +424,7 @@
       run_at: "",
       target_type: targetType,
       sandbox_id: sandboxID,
+      notify_policy: notifyPolicy,
       prompt,
     };
 

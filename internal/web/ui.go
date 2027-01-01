@@ -78,10 +78,12 @@ func injectAssetVersion(indexHTML []byte, version string) []byte {
 		"/static/style.css",
 		"/static/security.css",
 		"/static/app.js",
+		"/static/channels_keys.js",
 		"/static/security.js",
 		"/static/envs.js",
 		"/static/files_agents.js",
 		"/static/automations.js",
+		"/static/notifications.js",
 		"/static/admin.js",
 		"/static/overview.js",
 	}

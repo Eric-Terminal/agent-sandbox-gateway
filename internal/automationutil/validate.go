@@ -77,6 +77,7 @@ type CreateInput struct {
 	SandboxID       string
 	Prompt          string
 	Status          string
+	NotifyPolicy    string
 	CreatedByTool   bool
 }
 
@@ -96,6 +97,7 @@ type UpdatePatch struct {
 	SandboxID       *string
 	Prompt          *string
 	Status          *string
+	NotifyPolicy    *string
 }
 
 // ParseFlexibleTime 解析 RFC3339 时间字符串或 Unix 秒数（整数/浮点数），统一转换为 UTC。
@@ -198,6 +200,7 @@ func BuildForCreate(
 		SandboxID:       strings.TrimSpace(in.SandboxID),
 		Prompt:          strings.TrimSpace(in.Prompt),
 		Status:          status,
+		NotifyPolicy:    strings.ToLower(strings.TrimSpace(in.NotifyPolicy)),
 		CreatedByTool:   in.CreatedByTool,
 		CreatedAt:       now,
 		UpdatedAt:       now,
@@ -274,6 +277,9 @@ func ApplyUpdate(
 		}
 		updated.Status = st
 	}
+	if patch.NotifyPolicy != nil {
+		updated.NotifyPolicy = strings.ToLower(strings.TrimSpace(*patch.NotifyPolicy))
+	}
 
 	if err := validateAndNormalize(ctx, repo, &updated, now); err != nil {
 		return nil, err
@@ -298,12 +304,12 @@ func validateAndNormalize(ctx context.Context, repo store.Repository, auto *mode
 		return badRequest("prompt_too_large", fmt.Sprintf("任务执行指令 prompt 不能超过 %d 字节", MaxPromptBytes))
 	}
 
-	// 2. 校验或自动选定原 API 渠道归属
+	// 2. 校验或自动选定原 API 渠道归属（允许用户自有渠道及管理员开放的公共共享渠道）
 	var channel *model.UpstreamChannel
 	if auto.ChannelID <= 0 {
-		channels, err := repo.ListUpstreamChannels(ctx, auto.UserID)
+		channels, err := repo.ListAvailableChannelsForUser(ctx, auto.UserID)
 		if err != nil {
-			return serverErr("list_channels_failed", "查询原 API 渠道失败: "+err.Error())
+			return serverErr("list_channels_failed", "查询可用原 API 渠道失败: "+err.Error())
 		}
 		if len(channels) == 0 {
 			return badRequest("missing_channel", "请先在控制台至少添加一个原 API 渠道")
@@ -312,7 +318,7 @@ func validateAndNormalize(ctx context.Context, repo store.Repository, auto *mode
 		channel = &ch
 		auto.ChannelID = ch.ID
 	} else {
-		ch, err := repo.GetUpstreamChannel(ctx, auto.UserID, auto.ChannelID)
+		ch, err := repo.GetAccessibleUpstreamChannel(ctx, auto.UserID, auto.ChannelID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return badRequest("channel_not_found", "指定的原 API 渠道不存在或无权访问")
@@ -320,6 +326,17 @@ func validateAndNormalize(ctx context.Context, repo store.Repository, auto *mode
 			return serverErr("get_channel_failed", "查询原 API 渠道失败: "+err.Error())
 		}
 		channel = ch
+	}
+
+	// 2.5 校验并归一化通知推送策略
+	auto.NotifyPolicy = strings.ToLower(strings.TrimSpace(auto.NotifyPolicy))
+	if auto.NotifyPolicy == "" {
+		auto.NotifyPolicy = "always"
+	}
+	switch auto.NotifyPolicy {
+	case "always", "on_failure", "never":
+	default:
+		return badRequest("invalid_notify_policy", "不支持的通知策略 notify_policy，仅支持 always、on_failure 或 never")
 	}
 
 	// 3. 校验可选 Agent 角色归属
