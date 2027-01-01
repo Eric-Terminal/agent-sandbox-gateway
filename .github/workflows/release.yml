@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (when triggered manually, e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Cross-Compile Static Binaries & Publish Release
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: auto
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          check-latest: true
+
+      - name: Run pre-release verification
+        run: |
+          go vet ./...
+          go test -count=1 -race ./...
+
+      - name: Cross-compile pure static binaries and package archives
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            VERSION="${{ inputs.tag }}"
+          fi
+          mkdir -p dist
+
+          TARGETS=(
+            "linux amd64"
+            "linux arm64"
+            "darwin arm64"
+            "darwin amd64"
+          )
+
+          for target in "${TARGETS[@]}"; do
+            read -r goos goarch <<< "$target"
+            pkg_name="agent-sandbox-gateway-${VERSION}-${goos}-${goarch}"
+            stage_dir="dist/${pkg_name}"
+            mkdir -p "${stage_dir}"
+
+            echo "Building ${pkg_name}..."
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
+              go build -trimpath -ldflags="-s -w" \
+              -o "${stage_dir}/agent-sandbox-gateway" ./cmd/agent-sandbox-gateway
+
+            # 同时提供可直接 curl 下载运行的裸静态二进制与带部署脚本的归档包
+            cp "${stage_dir}/agent-sandbox-gateway" "dist/agent-sandbox-gateway-${goos}-${goarch}"
+            cp config.example.json LICENSE README.md "${stage_dir}/"
+            cp -r deploy "${stage_dir}/deploy"
+
+            tar -C dist -czf "dist/${pkg_name}.tar.gz" "${pkg_name}"
+            rm -rf "${stage_dir}"
+          done
+
+          (cd dist && sha256sum agent-sandbox-gateway-* *.tar.gz > checksums.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/agent-sandbox-gateway-linux-amd64
+            dist/agent-sandbox-gateway-linux-arm64
+            dist/agent-sandbox-gateway-darwin-arm64
+            dist/agent-sandbox-gateway-darwin-amd64
+            dist/checksums.txt
